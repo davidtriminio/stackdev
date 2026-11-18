@@ -49,6 +49,33 @@ public class SqlTests : IDisposable
     }
 
     [Fact]
+    public void Admin_sql_uses_the_email_and_fails_for_unknown_users()
+    {
+        var sql = SqlService.GrantAdminSql(" Ana@Example.com ");
+        Assert.NotNull(sql);
+        Assert.Contains("lower('Ana@Example.com')", sql);
+        Assert.Contains("RAISE EXCEPTION", sql);
+        Assert.Contains("ON CONFLICT DO NOTHING", sql);
+        Assert.Contains("'Administrator'", sql);
+    }
+
+    [Theory]
+    [InlineData("x'; DROP TABLE identity.users; --@a.com")]
+    [InlineData("no-arroba")]
+    [InlineData("a b@c.com")]
+    [InlineData("")]
+    public void Admin_sql_refuses_emails_that_are_not_plain(string email) => Assert.Null(SqlService.GrantAdminSql(email));
+
+    [Theory]
+    [InlineData("identity.users", true)]
+    [InlineData("customers.wishlist_items", true)]
+    [InlineData("users", false)]
+    [InlineData("a.b; drop", false)]
+    [InlineData("Identity.Users", false)]
+    public void Only_plain_table_names_reach_pg_dump(string name, bool valid) =>
+        Assert.Equal(valid, StackDev.Core.Docker.PostgresService.IsTableName(name));
+
+    [Fact]
     public void Pack_writes_plain_file_names()
     {
         var a = Path.Combine(_tmp, "01-a.sql"); File.WriteAllText(a, "select 1;");
