@@ -67,6 +67,7 @@ cat > "$STUBS/psql" <<'S'
 #!/bin/sh
 echo "ARGS: $*" >> "$SD_ROOT/.psql.log"
 [ -t 0 ] || cat >> "$SD_ROOT/.psql.log"
+case "$*" in *"SELECT 1"*) [ -n "${PSQL_EXISTS:-}" ] && echo 1 ;; esac
 exit 0
 S
 chmod +x "$STUBS"/*
@@ -164,6 +165,21 @@ hasnt "$o" "Ab3dEf6hIj9lMn2pQr5tUv8x" "password never printed"
 printf "bad'; DROP\n" > "$RUN/db2.pw"
 o="$(R db-create --svc shop-api --run-dir "$RUN" --pw-file "$RUN/db2.pw")"; eq "$(code "$o")" 10 "unsafe password rejected"
 o="$(R db-create --svc shop-api --run-dir "$RUN" --pw-file /etc/passwd)"; eq "$(code "$o")" 10 "password file outside run dir"
+echo "== sql-apply runs the scripts in name order as the API user"
+SQLD="$T/sqlsrc"; mkdir -p "$SQLD"
+echo "CREATE TABLE b();" > "$SQLD/02-b.sql"; echo "CREATE TABLE a();" > "$SQLD/01-a.sql"; echo x > "$SQLD/notes.txt"
+(cd "$SQLD" && tar -czf "$RUN/sql.tgz" 02-b.sql 01-a.sql && tar -czf "$RUN/evil.tgz" notes.txt)
+export PSQL_EXISTS=1
+o="$(R sql-apply --run-dir "$RUN" --sql-bundle "$RUN/sql.tgz" --db-name shop_api --db-user shop_api_app)"
+eq "$(code "$o")" 0 "sql-apply exit"; has "$o" "##KV applied=2" "two scripts applied"
+log="$(cat "$SD_ROOT/.psql.log")"; has "$log" "-d shop_api" "database used"
+a="$(grep -n 'CREATE TABLE a' <<<"$log" | cut -d: -f1)"; b="$(grep -n 'CREATE TABLE b' <<<"$log" | cut -d: -f1)"
+[ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok || bad "scripts not applied in name order"
+o="$(R sql-apply --run-dir "$RUN" --sql-bundle "$RUN/evil.tgz" --db-name shop_api --db-user shop_api_app)"; eq "$(code "$o")" 40 "non-sql file rejected"
+o="$(R sql-apply --run-dir "$RUN" --sql-bundle "$RUN/sql.tgz" --db-name "x;drop" --db-user shop_api_app)"; eq "$(code "$o")" 10 "unsafe database name rejected"
+o="$(R sql-apply --run-dir "$RUN" --sql-bundle /etc/passwd --db-name shop_api --db-user shop_api_app)"; eq "$(code "$o")" 10 "bundle outside run dir"
+unset PSQL_EXISTS
+o="$(R sql-apply --run-dir "$RUN" --sql-bundle "$RUN/sql.tgz" --db-name shop_api --db-user shop_api_app)"; eq "$(code "$o")" 30 "missing database reported"
 rm -f "$SD_ROOT/.psql.log"
 
 echo "== the deployed content is remembered so the same build is not uploaded again"

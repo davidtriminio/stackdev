@@ -151,6 +151,7 @@ Sección **Servidor** de la ventana. Todo corre por SSH desde tu PC y no depende
 | **Subir API** | Publica el proyecto web que detecta en la solución, revisa que no lleve archivos sensibles (`.env`, `appsettings.Development.json`, `.pdb`, claves, bases locales), pide confirmación escribiendo el nombre del servicio, sube un paquete con SHA-256, guarda una copia de la versión actual, reemplaza, espera a que el servicio esté sano y, si no lo está, vuelve solo a la versión anterior. |
 | **Aprovisionar API nueva** | Crea usuario, carpetas, `.env` con secretos generados, servicio systemd, sitio de Apache o Nginx, firewall, SELinux y certificado HTTPS. |
 | **Variables (.env)** | Edita el `.env` del servidor con los secretos ocultos; guarda copia y, si el servicio no arranca con los valores nuevos, restaura el anterior. |
+| **Base de datos (scripts SQL)** | Sube una carpeta de archivos `.sql` y los aplica por orden de nombre a la base PostgreSQL de la API, con el usuario de esa base (la base y el usuario se leen de la cadena de conexión del `.env`). Para crear las tablas la primera vez, sin copiar scripts a mano. |
 | **Versiones anteriores** | Vuelve a cualquiera de las últimas versiones guardadas (se conservan 5). |
 
 Requisitos en el servidor: el usuario SSH con `sudo` sin contraseña, `rsync` (recomendado) y el runtime de ASP.NET Core de la versión del proyecto.
