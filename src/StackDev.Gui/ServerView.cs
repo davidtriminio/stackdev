@@ -229,6 +229,8 @@ public sealed class ServerView : ScrollViewer
         extra.Children.Add(Button("Subir de todos modos", () => _ = DeployAgainAsync(sv, depl)));
         extra.Children.Add(Button("Variables (.env)", () => _ = EditVariablesAsync(sv, svc)));
         extra.Children.Add(Button("Base de datos (scripts SQL)", () => _ = ApplySqlAsync(sv, svc)));
+        extra.Children.Add(Button("Importar datos de mi base local", () => _ = ImportDataAsync(sv, svc)));
+        extra.Children.Add(Button("Dar rol de administrador", () => _ = GrantAdminAsync(sv, svc)));
         extra.Children.Add(Button("Versiones anteriores", () => _ = VersionsAsync(sv, svc)));
         extra.Children.Add(Button("Actualizar estado", () => _ = QueryStatusAsync(force: true)));
         extra.Children.Add(Button("Detener", () => _ = ActionAsync(sv, svc, "stop", "detener")));
@@ -934,6 +936,106 @@ public sealed class ServerView : ScrollViewer
         if (result is null) return;
         _log(result.Message, result.Ok ? Level.Ok : Level.Error);
         if (result.Ok) _log("Si la API ya estaba en marcha, reiníciala para que use las tablas nuevas.", Level.Info);
+    }
+
+    /// <summary>The database and user the API uses on the server, read from its variables. Null (already reported) when they cannot be read.</summary>
+    private async Task<DbTarget?> ServerDbAsync(Server sv, string service)
+    {
+        var read = await Task.Run(() => EnvService.Read(sv, service));
+        if (!read.Ok || read.File is null)
+        {
+            _log("✘ " + read.Message, Level.Error);
+            Dialogs.Confirm(_owner, read.Message, true);
+            return null;
+        }
+        return SqlService.Target(read.File, service);
+    }
+
+    private static readonly string[] UserTables =
+        { "identity.users", "identity.user_roles", "customers.customers", "customers.addresses", "customers.wishlist_items" };
+
+    private async Task ImportDataAsync(Server sv, string service)
+    {
+        var s = _session();
+        if (s is null || !s.Ctx.Has(ProjectComponent.Postgres))
+        {
+            Dialogs.Info(_owner, "Este proyecto no tiene una base de datos local configurada (Postgres en Docker), así que no hay de dónde copiar.");
+            return;
+        }
+        _log("Leyendo las tablas de tu base local…", Level.Info);
+        string listError = "";
+        var tables = await Task.Run(() => s.Postgres.ListTables(out listError));
+        if (tables is null || tables.Count == 0)
+        {
+            var why = tables is null ? listError : "La base local no tiene tablas.";
+            _log("✘ " + why, Level.Error);
+            Dialogs.Info(_owner, "No pude leer tu base local.\n\n" + why);
+            return;
+        }
+        var picked = DeployDialogs.PickTables(_owner, tables, UserTables.Where(tables.Contains).ToHashSet());
+        if (picked is null) return;
+
+        var db = await ServerDbAsync(sv, service);
+        if (db is null) return;
+
+        _log("Contando las filas de las tablas elegidas…", Level.Info);
+        var counts = await Task.Run(() => picked.Select(t => (t, n: s.Postgres.CountRows(t))).ToList());
+        var summary = string.Join("\n", counts.Select(c => $"  · {c.t}  —  {(c.n is long n ? n + " filas" : "?")}"));
+        var origin = db.FromEnv ? "tomada de las variables del servidor" : "la que crea «Crear API nueva»";
+        var typed = Dialogs.Ask(_owner,
+            $"Vas a COPIAR estos datos de tu base local al servidor «{sv.Name}», a la base «{db.Database}» ({origin}):\n\n{summary}\n\n" +
+            "· Incluye correos, direcciones y los hashes de las contraseñas de los usuarios.\n" +
+            "· Las filas que ya existan en el servidor no se tocan.\n" +
+            "· El archivo temporal se borra al terminar (aquí y en el servidor).\n\n" +
+            $"Para confirmar, escribe el nombre del servicio ({service}):", "");
+        if (!string.Equals(typed?.Trim(), service, StringComparison.Ordinal)) { if (typed is not null) _log("Cancelado: el nombre no coincide.", Level.Warning); return; }
+
+        var result = OperationWindow.Run(_owner, $"Copiar datos a {db.Database}", canCancel: true,
+            (win, report, ct) =>
+            {
+                var dir = Path.Combine(Path.GetTempPath(), "stackdev-data-" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(dir);
+                try
+                {
+                    report(new ProgressEvent("Local", "Exportando las tablas de tu base local…", Level.Info, 3));
+                    var file = Path.Combine(dir, "datos-importados.sql");
+                    if (s.Postgres.ExportData(picked, file) is { } exportError) return new DeployResult(DeployOutcome.Failed, exportError);
+                    return SqlService.ApplyFiles(sv, new[] { file }, db, report, ct);
+                }
+                finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+            },
+            r => (r.Ok, r.Message));
+        if (result is null) return;
+        _log(result.Message, result.Ok ? Level.Ok : Level.Error);
+    }
+
+    private async Task GrantAdminAsync(Server sv, string service)
+    {
+        var email = Dialogs.Ask(_owner, "Correo del usuario que será administrador (debe estar registrado en la tienda del servidor):", "")?.Trim();
+        if (string.IsNullOrEmpty(email)) return;
+        var sql = SqlService.GrantAdminSql(email);
+        if (sql is null) { Dialogs.Info(_owner, "Ese correo no tiene un formato válido."); return; }
+
+        var db = await ServerDbAsync(sv, service);
+        if (db is null) return;
+        if (!Dialogs.Confirm(_owner, $"¿Dar el rol de administrador a «{email}» en «{sv.Name}» (base «{db.Database}»)?\n\nPodrá gestionar la tienda. Si ya lo tiene, no cambia nada.", false)) return;
+
+        var result = OperationWindow.Run(_owner, $"Rol de administrador para {email}", canCancel: false,
+            (win, report, ct) =>
+            {
+                var dir = Path.Combine(Path.GetTempPath(), "stackdev-admin-" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(dir);
+                try
+                {
+                    var file = Path.Combine(dir, "dar-rol-administrador.sql");
+                    File.WriteAllText(file, sql, new System.Text.UTF8Encoding(false));
+                    return SqlService.ApplyFiles(sv, new[] { file }, db, report, ct);
+                }
+                finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+            },
+            r => (r.Ok, r.Ok ? $"«{email}» ahora es administrador." : r.Message));
+        if (result is null) return;
+        _log(result.Ok ? $"✔ «{email}» ahora es administrador." : result.Message, result.Ok ? Level.Ok : Level.Error);
     }
 
     private async Task VersionsAsync(Server sv, string service)

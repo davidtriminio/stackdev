@@ -416,6 +416,54 @@ public static class DeployDialogs
         public UIElement Element = new Grid();
     }
 
+    /// <summary>Lets the user tick which tables of the local database to copy. Returns the chosen ones, or null if cancelled.</summary>
+    public static List<string>? PickTables(Window? owner, IReadOnlyList<string> tables, ISet<string> preselected)
+    {
+        var w = ServerDialogs.Base(owner, "Tablas que se copian al servidor", 560);
+        w.SizeToContent = SizeToContent.Manual;
+        w.Height = Math.Min(620, SystemParameters.WorkArea.Height - 60);
+        w.ResizeMode = ResizeMode.CanResize;
+
+        var boxes = new List<CheckBox>();
+        var list = new StackPanel();
+        foreach (var t in tables)
+        {
+            var cb = new CheckBox { Content = t, IsChecked = preselected.Contains(t), Margin = new Thickness(0, 0, 0, 6), Foreground = P("TextBrush"), FontFamily = new FontFamily("Cascadia Mono, Consolas") };
+            boxes.Add(cb);
+            list.Children.Add(cb);
+        }
+
+        var root = new Grid { Margin = new Thickness(22) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition());
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.Children.Add(Muted("Se copian solo los datos (las tablas ya deben existir en el servidor: aplica antes los scripts SQL). Las filas que ya estén en el servidor no se tocan."));
+        var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 10, 0, 4) };
+        Grid.SetRow(scroll, 1);
+        root.Children.Add(scroll);
+        var error = ServerDialogs.Error();
+        var ok = ServerDialogs.Button("Continuar", true);
+        var cancel = ServerDialogs.Button("Cancelar", false);
+        var foot = new StackPanel();
+        foot.Children.Add(error);
+        foot.Children.Add(ServerDialogs.ButtonRow(cancel, ok));
+        Grid.SetRow(foot, 2);
+        root.Children.Add(foot);
+
+        List<string>? chosen = null;
+        ok.Click += (_, _) =>
+        {
+            var picked = boxes.Where(b => b.IsChecked == true).Select(b => (string)b.Content).ToList();
+            if (picked.Count == 0) { error.Text = "Marca al menos una tabla."; error.Visibility = Visibility.Visible; return; }
+            chosen = picked;
+            w.Close();
+        };
+        cancel.Click += (_, _) => w.Close();
+        w.Content = root;
+        w.ShowDialog();
+        return chosen;
+    }
+
     /// <summary>
     /// Edits the variables. Secrets are hidden until the eye button is pressed. The file in <paramref name="env"/> is changed in place
     /// when the user saves; <paramref name="restart"/> says whether to restart the service afterwards. Returns false when nothing was saved.

@@ -92,13 +92,40 @@ public static class SqlService
         return files.Count;
     }
 
-    public static DeployResult Apply(Server server, string folder, DbTarget db, Action<ProgressEvent> progress, CancellationToken ct = default)
+    private static readonly Regex EmailPattern = new(@"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$", RegexOptions.Compiled);
+
+    public static bool IsValidEmail(string s) => EmailPattern.IsMatch(s);
+
+    /// <summary>
+    /// A script that gives the Administrator role to the user with that email. It fails with a readable message when the
+    /// user does not exist, and does nothing if they already have the role. Null when the email is not valid.
+    /// </summary>
+    public static string? GrantAdminSql(string email)
+    {
+        email = email.Trim();
+        if (!IsValidEmail(email)) return null;
+        var e = email.Replace("'", "''");
+        return $@"DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM identity.users WHERE lower(email) = lower('{e}')) THEN
+        RAISE EXCEPTION 'No existe ningun usuario con el correo {e}. Registrate en la tienda primero.';
+    END IF;
+    INSERT INTO identity.user_roles (user_id, role)
+    SELECT id, 'Administrator' FROM identity.users WHERE lower(email) = lower('{e}')
+    ON CONFLICT DO NOTHING;
+END $$;
+";
+    }
+
+    public static DeployResult Apply(Server server, string folder, DbTarget db, Action<ProgressEvent> progress, CancellationToken ct = default) =>
+        ApplyFiles(server, Scripts(folder), db, progress, ct);
+
+    public static DeployResult ApplyFiles(Server server, IReadOnlyList<string> files, DbTarget db, Action<ProgressEvent> progress, CancellationToken ct = default)
     {
         if (!Name.IsMatch(db.Database) || !Name.IsMatch(db.User))
             return new(DeployOutcome.Failed, "El nombre de la base de datos o del usuario no es válido (minúsculas, números y guion bajo).");
         if (!HostKeys.IsTrusted(server)) return new(DeployOutcome.Failed, "El servidor aún no está verificado.");
-        var files = Scripts(folder);
-        if (files.Count == 0) return new(DeployOutcome.Failed, "No hay archivos .sql en esa carpeta.");
+        if (files.Count == 0) return new(DeployOutcome.Failed, "No hay archivos .sql que aplicar.");
 
         var local = Path.Combine(Path.GetTempPath(), "stackdev-sql-" + Guid.NewGuid().ToString("N")[..8] + ".tgz");
         try

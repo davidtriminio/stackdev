@@ -26,6 +26,7 @@ It started as a PowerShell menu for a **.NET API + Angular web + Flutter app + P
 - **Diagnose and repair**: looks at the public address from the outside (service, ports, DNS, certificate, answer) and offers a one-click repair, such as recreating a missing web site.
 - **Edit the server's `.env`** with hidden secrets and automatic restore if the service stops starting.
 - **Apply SQL scripts** from a folder to the API's database, in name order and as its own database user (tables for a first run, no `psql` by hand).
+- **Copy data from your local database** (for example users and customers) and **grant the administrator role** by email, both with a confirmation first.
 
 Everything is guided with forms in one window. Every remote command has a time limit and a Cancel button, so nothing waits forever.
 

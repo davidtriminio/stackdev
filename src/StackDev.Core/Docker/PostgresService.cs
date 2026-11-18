@@ -211,6 +211,48 @@ public sealed class PostgresService
         return null;
     }
 
+    private static readonly System.Text.RegularExpressions.Regex TableName = new(@"^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    public static bool IsTableName(string s) => TableName.IsMatch(s);
+
+    /// <summary>The user tables of the local database as <c>schema.table</c> (lower-case names only). Null with <paramref name="error"/> when it cannot be read.</summary>
+    public List<string>? ListTables(out string error)
+    {
+        error = "";
+        if (!EnsureRunning()) { error = "La base local no está en marcha."; return null; }
+        var r = _s.Docker.Run(new[] { "exec", Container, "psql", "-U", Cfg.EfUser, "-d", Cfg.EfDatabase, "-tA", "-c",
+            "SELECT table_schema || '.' || table_name FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1" }, 20);
+        if (!r.Ok) { error = r.Text.Trim(); return null; }
+        return r.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(IsTableName).ToList();
+    }
+
+    /// <summary>How many rows a table has in the local database, or null if it could not be counted.</summary>
+    public long? CountRows(string table)
+    {
+        if (!IsTableName(table)) return null;
+        var r = _s.Docker.Run(new[] { "exec", Container, "psql", "-U", Cfg.EfUser, "-d", Cfg.EfDatabase, "-tA", "-c", $"SELECT count(*) FROM {table}" }, 20);
+        return r.Ok && long.TryParse(r.Output.Trim(), out var n) ? n : null;
+    }
+
+    /// <summary>The pg_dump arguments (inside the container) that export only the rows of <paramref name="tables"/>, skipping rows that already exist where they are imported.</summary>
+    public string[] DataExportArgs(IReadOnlyList<string> tables)
+    {
+        var a = new List<string> { "exec", Container, "pg_dump", "-U", Cfg.EfUser, "-d", Cfg.EfDatabase, "--data-only", "--inserts", "--on-conflict-do-nothing", "--no-owner" };
+        foreach (var t in tables) { a.Add("-t"); a.Add(t); }
+        return a.ToArray();
+    }
+
+    /// <summary>Writes the data of <paramref name="tables"/> as INSERTs into <paramref name="file"/>. Null on success, otherwise what failed (the file is removed).</summary>
+    public string? ExportData(IReadOnlyList<string> tables, string file)
+    {
+        if (tables.Count == 0 || tables.Any(t => !IsTableName(t))) return "La lista de tablas no es válida.";
+        if (!EnsureRunning()) return "La base local no está en marcha.";
+        var r = _s.Docker.RunWithFiles(DataExportArgs(tables), null, file);
+        if (r.Ok && File.Exists(file) && new FileInfo(file).Length > 0) return null;
+        try { File.Delete(file); } catch (IOException) { }
+        return r.Ok ? "El volcado salió vacío." : (string.IsNullOrWhiteSpace(r.Error) ? "pg_dump falló." : r.Error.Trim());
+    }
+
     public List<FileInfo> ListBackups(int max = 15)
     {
         var dir = _s.State.BackupsFolder(_s.Key);
