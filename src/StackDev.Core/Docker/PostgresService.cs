@@ -242,13 +242,29 @@ public sealed class PostgresService
         return a.ToArray();
     }
 
+    /// <summary>
+    /// A newer pg_dump writes lines an older server rejects (<c>SET transaction_timeout</c> from 17, <c>\restrict</c> from 17.6).
+    /// They only tune the session, so they are removed to let the file run on any server.
+    /// </summary>
+    public static string MakeDumpText(string text)
+    {
+        var kept = text.Replace("\r\n", "\n").Split('\n').Where(l =>
+            !l.StartsWith("SET transaction_timeout", StringComparison.OrdinalIgnoreCase)
+            && !l.StartsWith("\\restrict ", StringComparison.Ordinal)
+            && !l.StartsWith("\\unrestrict ", StringComparison.Ordinal));
+        return string.Join("\n", kept);
+    }
+
+    private static void MakeDumpPortable(string file) =>
+        File.WriteAllText(file, MakeDumpText(File.ReadAllText(file)), new System.Text.UTF8Encoding(false));
+
     /// <summary>Writes the data of <paramref name="tables"/> as INSERTs into <paramref name="file"/>. Null on success, otherwise what failed (the file is removed).</summary>
     public string? ExportData(IReadOnlyList<string> tables, string file)
     {
         if (tables.Count == 0 || tables.Any(t => !IsTableName(t))) return "La lista de tablas no es válida.";
         if (!EnsureRunning()) return "La base local no está en marcha.";
         var r = _s.Docker.RunWithFiles(DataExportArgs(tables), null, file);
-        if (r.Ok && File.Exists(file) && new FileInfo(file).Length > 0) return null;
+        if (r.Ok && File.Exists(file) && new FileInfo(file).Length > 0) { MakeDumpPortable(file); return null; }
         try { File.Delete(file); } catch (IOException) { }
         return r.Ok ? "El volcado salió vacío." : (string.IsNullOrWhiteSpace(r.Error) ? "pg_dump falló." : r.Error.Trim());
     }
