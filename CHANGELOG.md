@@ -2,6 +2,12 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- "Base de datos (scripts SQL)" in the server section: pick a folder of `.sql` files and they are uploaded and applied to the API's PostgreSQL database in name order, as the API's own database user. The database and user are read from the server's connection string.
+- The variables editor warns before saving when a `ConnectionStrings__*` value is a URL or a bare password instead of `Host=...;Database=...`.
+
 ## [0.3.0] - 2026-11-02
 
 ### Added

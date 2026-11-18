@@ -25,6 +25,7 @@ It started as a PowerShell menu for a **.NET API + Angular web + Flutter app + P
 - **Try before replacing**: the new version is started on a spare port with the real settings; missing settings are found and fixed before anything changes.
 - **Diagnose and repair**: looks at the public address from the outside (service, ports, DNS, certificate, answer) and offers a one-click repair, such as recreating a missing web site.
 - **Edit the server's `.env`** with hidden secrets and automatic restore if the service stops starting.
+- **Apply SQL scripts** from a folder to the API's database, in name order and as its own database user (tables for a first run, no `psql` by hand).
 
 Everything is guided with forms in one window. Every remote command has a time limit and a Cancel button, so nothing waits forever.
 

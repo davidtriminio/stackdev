@@ -88,6 +88,21 @@ public static class RemoteText
         E("Could not create the database user", "No se pudo crear el usuario de base de datos");
         E("Could not create the database", "No se pudo crear la base de datos");
         E("Invalid database password", "La clave de la base de datos no es válida");
+        E("Invalid database name", "El nombre de la base de datos no es válido");
+        E("Invalid database user", "El usuario de la base de datos no es válido");
+        E("Invalid package path", "La ruta del paquete no es válida");
+        E("Checking the package", "Revisando los scripts subidos");
+        E("Checking the database", "Revisando la base de datos");
+        R(@"Running (.+) script\(s\) in (.+)", "Aplicando $1 script(s) en $2");
+        R(@"Applying (.+)", "Aplicando $1");
+        E("PostgreSQL is not installed on this server", "PostgreSQL no está instalado en este servidor");
+        E("The package is not valid", "El paquete de scripts no es válido");
+        E("The package has no files", "El paquete no tiene archivos");
+        R(@"Not a plain \.sql file: (.+)", "No es un archivo .sql simple: $1");
+        E("Could not unpack the package", "No se pudo abrir el paquete de scripts");
+        R(@"The database (\S+) does not exist", "La base de datos $1 no existe en el servidor");
+        R(@"The database user (\S+) does not exist", "El usuario de base de datos $1 no existe en el servidor");
+        R(@"The script (\S+) failed; the ones before it were applied", "El script $1 falló; los anteriores ya se aplicaron");
 
         // ---- warnings
         R(@"ASP\.NET Core runtime (\d+) is not installed\. Install it before the first deploy: (.+)", "El runtime de ASP.NET Core $1 no está instalado. Instálalo antes de la primera subida: $2");

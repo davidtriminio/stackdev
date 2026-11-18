@@ -47,6 +47,7 @@ valid_dir()    { [[ "$1" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "$1" != *..* ]]; }
 inside_run_dir() { case "$1" in "$RUN_DIR"/*) [[ "$1" != *..* ]] ;; *) return 1 ;; esac; }
 
 SVC="" DLL="" RUN_DIR="" BUNDLE="" SHA="" KEEP=5 WAIT=30 RUNTIME="" TO="last"
+DB_NAME="" DB_USER="" SQL_BUNDLE=""
 DOMAIN="" PORT="" WEB="apache" EMAIL="" HTTPS="no" FORCE="no" ENV_FILE_IN="" RESTART="no" DB="" INSTALL="" PW_FILE="" CONTENT=""
 
 CMD="${1:-}"; shift || true
@@ -72,6 +73,9 @@ while [ $# -gt 0 ]; do
         --content)  CONTENT="${2:-}"; shift 2 ;;
         --restart)  RESTART="yes"; shift ;;
         --db)       DB="${2:-}"; shift 2 ;;
+        --db-name)  DB_NAME="${2:-}"; shift 2 ;;
+        --db-user)  DB_USER="${2:-}"; shift 2 ;;
+        --sql-bundle) SQL_BUNDLE="${2:-}"; shift 2 ;;
         --install)  INSTALL="${2:-}"; shift 2 ;;
         *) fail 10 "Unknown argument: $1" ;;
     esac
@@ -85,6 +89,9 @@ done
 valid_num "$KEEP" || fail 10 "Invalid --keep"
 valid_num "$WAIT" || fail 10 "Invalid --wait"
 [ -z "$RUNTIME" ] || valid_num "$RUNTIME" || fail 10 "Invalid --runtime"
+[ -z "$DB_NAME" ] || [[ "$DB_NAME" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || fail 10 "Invalid database name"
+[ -z "$DB_USER" ] || [[ "$DB_USER" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || fail 10 "Invalid database user"
+[ -z "$SQL_BUNDLE" ] || valid_dir "$SQL_BUNDLE" || fail 10 "Invalid package path"
 [ -z "$DOMAIN" ] || valid_domain "$DOMAIN" || fail 10 "Invalid domain"
 [ -z "$PORT" ] || valid_port "$PORT" || fail 10 "Invalid port"
 [ -z "$EMAIL" ] || valid_email "$EMAIL" || fail 10 "Invalid email"
@@ -444,6 +451,47 @@ cmd_db_create() {
     fi
     pg -c "REVOKE ALL ON DATABASE $name FROM PUBLIC" >/dev/null 2>&1 || true
     kv db_name "$name"; kv db_user "$user"; kv db_host 127.0.0.1; kv db_port 5432
+    echo "##DONE"
+}
+
+# ---------------------------------------------------------------- sql-apply: run the .sql files of a package, in name order, as the API's own database user
+cmd_sql_apply() {
+    STEP_TOTAL=3
+    [ -n "$RUN_DIR" ] && [ -n "$SQL_BUNDLE" ] && [ -n "$DB_NAME" ] && [ -n "$DB_USER" ] || fail 10 "Missing arguments"
+    inside_run_dir "$SQL_BUNDLE" || fail 10 "File outside the run directory"
+    [ -f "$SQL_BUNDLE" ] || fail 12 "The uploaded file is not there"
+    command -v psql >/dev/null 2>&1 || fail 31 "PostgreSQL is not installed on this server"
+
+    step "Checking the package"
+    local names n=0 f
+    names="$(tar -tzf "$SQL_BUNDLE" 2>/dev/null)" || fail 40 "The package is not valid"
+    [ -n "$names" ] || fail 40 "The package has no files"
+    while IFS= read -r f; do
+        [[ "$f" =~ ^[A-Za-z0-9._-]+\.sql$ ]] || fail 40 "Not a plain .sql file: $f"
+        n=$((n + 1))
+    done <<< "$names"
+    local dir="$RUN_DIR/sql"
+    rm -rf "$dir"; mkdir -p "$dir"
+    tar -xzf "$SQL_BUNDLE" --no-same-owner -C "$dir" || fail 40 "Could not unpack the package"
+
+    step "Checking the database"
+    systemctl is-active --quiet postgresql 2>/dev/null || systemctl start postgresql >/dev/null 2>&1 || true
+    [ "$(pg -c "SELECT 1 FROM pg_database WHERE datname='$DB_NAME'" 2>/dev/null || true)" = 1 ] || fail 30 "The database $DB_NAME does not exist"
+    [ "$(pg -c "SELECT 1 FROM pg_roles WHERE rolname='$DB_USER'" 2>/dev/null || true)" = 1 ] || fail 30 "The database user $DB_USER does not exist"
+
+    step "Running $n script(s) in $DB_NAME"
+    local out done_n=0
+    for f in $(printf '%s\n' "$names" | LC_ALL=C sort); do
+        info "Applying $f"
+        # the file is read by this shell, not by postgres: the run folder is private to the SSH user
+        if ! out="$(runuser -u postgres -- env PGOPTIONS="-c role=$DB_USER" psql -d "$DB_NAME" -v ON_ERROR_STOP=1 -q < "$dir/$f" 2>&1)"; then
+            printf '%s\n' "$out" | tail -n 8
+            fail 41 "The script $f failed; the ones before it were applied"
+        fi
+        done_n=$((done_n + 1))
+    done
+    rm -rf "$dir"
+    kv applied "$done_n"
     echo "##DONE"
 }
 
@@ -904,6 +952,7 @@ case "$CMD" in
     provision)  cmd_provision ;;
     site)       cmd_site ;;
     db-create)  cmd_db_create ;;
+    sql-apply)  cmd_sql_apply ;;
     check)      cmd_check ;;
     *) fail 10 "Unknown command: ${CMD:-<none>}" ;;
 esac

@@ -526,6 +526,7 @@ public static class DeployDialogs
 
         var saved = false;
         var doRestart = false;
+        var warned = new HashSet<string>();
         void Apply(bool withRestart)
         {
             var wanted = new Dictionary<string, string>();
@@ -538,6 +539,16 @@ public static class DeployDialogs
                 var value = r.Value();
                 if (value.Contains('\n') || value.Contains('\r')) { error.Text = $"El valor de «{key}» no puede tener saltos de línea."; error.Visibility = Visibility.Visible; return; }
                 wanted[key] = value;
+            }
+            var probe = new EnvFile();
+            foreach (var (k, v) in wanted) probe.Set(k, v);
+            var bad = SqlService.CheckConnectionStrings(probe).Where(p => !warned.Contains(p)).ToList();
+            if (bad.Count > 0)
+            {
+                foreach (var p in bad) warned.Add(p);
+                error.Text = "Revisa antes de guardar (si estás seguro, vuelve a pulsar guardar):\n" + string.Join("\n", bad);
+                error.Visibility = Visibility.Visible;
+                return;
             }
             var changed = false;
             foreach (var r in rows.Where(r => !r.IsNew && (r.Removed || !wanted.ContainsKey(r.Key))))

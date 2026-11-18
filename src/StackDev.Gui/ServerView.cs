@@ -228,6 +228,7 @@ public sealed class ServerView : ScrollViewer
         var extra = new WrapPanel { Margin = new Thickness(0, 4, 0, 0), Visibility = _showMore ? Visibility.Visible : Visibility.Collapsed };
         extra.Children.Add(Button("Subir de todos modos", () => _ = DeployAgainAsync(sv, depl)));
         extra.Children.Add(Button("Variables (.env)", () => _ = EditVariablesAsync(sv, svc)));
+        extra.Children.Add(Button("Base de datos (scripts SQL)", () => _ = ApplySqlAsync(sv, svc)));
         extra.Children.Add(Button("Versiones anteriores", () => _ = VersionsAsync(sv, svc)));
         extra.Children.Add(Button("Actualizar estado", () => _ = QueryStatusAsync(force: true)));
         extra.Children.Add(Button("Detener", () => _ = ActionAsync(sv, svc, "stop", "detener")));
@@ -864,6 +865,75 @@ public sealed class ServerView : ScrollViewer
         if (result is null) return;
         _log(Describe(result), result.Ok ? Level.Ok : Level.Error);
         await QueryStatusAsync(force: true);
+    }
+
+    /// <summary>A folder named «sql» inside the project (not in dependencies), to start the folder picker there.</summary>
+    private static string? GuessSqlFolder(string root)
+    {
+        try
+        {
+            var skip = new[] { "node_modules", ".git", "bin", "obj", ".angular", ".dart_tool" };
+            var found = new List<string>();
+            void Walk(string dir, int depth)
+            {
+                foreach (var d in Directory.GetDirectories(dir))
+                {
+                    var n = Path.GetFileName(d);
+                    if (skip.Contains(n, StringComparer.OrdinalIgnoreCase)) continue;
+                    if (n.Equals("sql", StringComparison.OrdinalIgnoreCase) && SqlService.Scripts(d).Count > 0) found.Add(d);
+                    else if (depth < 5) Walk(d, depth + 1);
+                }
+            }
+            Walk(root, 0);
+            return found.OrderBy(f => f.Length).FirstOrDefault();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private async Task ApplySqlAsync(Server sv, string service)
+    {
+        var s = _session();
+        _log($"Leyendo las variables de {service} para saber cuál es su base de datos…", Level.Info);
+        var read = await Task.Run(() => EnvService.Read(sv, service));
+        if (!read.Ok || read.File is null)
+        {
+            _log("✘ " + read.Message, Level.Error);
+            Dialogs.Confirm(_owner, read.Message, true);
+            return;
+        }
+        var db = SqlService.Target(read.File, service);
+
+        var dlg = new Microsoft.Win32.OpenFolderDialog { Title = "Carpeta con los scripts .sql (se aplican por orden de nombre)" };
+        if (s is not null)
+        {
+            var guess = GuessSqlFolder(s.Root);
+            dlg.InitialDirectory = guess ?? s.Root;
+        }
+        if (dlg.ShowDialog(_owner) != true) return;
+        var folder = dlg.FolderName;
+        var files = SqlService.Scripts(folder);
+        if (files.Count == 0) { Dialogs.Confirm(_owner, "Esa carpeta no tiene archivos .sql.", true); return; }
+
+        var origin = db.FromEnv ? "tomada de las variables del servidor" : "la que crea «Crear API nueva»; no la encontré en las variables";
+        var list = string.Join("\n", files.Take(12).Select(f => "  · " + Path.GetFileName(f))) + (files.Count > 12 ? $"\n  … y {files.Count - 12} más" : "");
+        var answer = Dialogs.Ask(_owner,
+            $"Se aplicarán {files.Count} script(s) en el servidor «{sv.Name}», en este orden:\n{list}\n\nBase de datos y usuario ({origin}). Puedes cambiarlos con el formato base/usuario:",
+            $"{db.Database}/{db.User}");
+        if (answer is null) return;
+        var parts = answer.Split('/', StringSplitOptions.TrimEntries);
+        if (parts.Length != 2 || !SqlService.IsValidName(parts[0]) || !SqlService.IsValidName(parts[1]))
+        {
+            Dialogs.Confirm(_owner, "Escríbelo como base/usuario, con minúsculas, números y guion bajo. Ejemplo: mi_api/mi_api_app", true);
+            return;
+        }
+        var target = new DbTarget(parts[0], parts[1], db.FromEnv);
+
+        var result = OperationWindow.Run(_owner, $"Aplicar scripts SQL en {target.Database}", canCancel: true,
+            (win, report, ct) => SqlService.Apply(sv, folder, target, report, ct),
+            r => (r.Ok, r.Message));
+        if (result is null) return;
+        _log(result.Message, result.Ok ? Level.Ok : Level.Error);
+        if (result.Ok) _log("Si la API ya estaba en marcha, reiníciala para que use las tablas nuevas.", Level.Info);
     }
 
     private async Task VersionsAsync(Server sv, string service)
