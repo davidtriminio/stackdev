@@ -76,6 +76,17 @@ public class SqlTests : IDisposable
         Assert.Equal(valid, StackDev.Core.Docker.PostgresService.IsTableName(name));
 
     [Fact]
+    public void A_dump_from_a_newer_pg_dump_loses_the_lines_an_old_server_rejects()
+    {
+        var dump = "\\restrict abc123\nSET statement_timeout = 0;\nSET transaction_timeout = 0;\nINSERT INTO a.b VALUES (1);\n\\unrestrict abc123\n";
+        var clean = StackDev.Core.Docker.PostgresService.MakeDumpText(dump);
+        Assert.DoesNotContain("transaction_timeout", clean);
+        Assert.DoesNotContain("restrict", clean);
+        Assert.Contains("SET statement_timeout = 0;", clean);
+        Assert.Contains("INSERT INTO a.b VALUES (1);", clean);
+    }
+
+    [Fact]
     public void Pack_writes_plain_file_names()
     {
         var a = Path.Combine(_tmp, "01-a.sql"); File.WriteAllText(a, "select 1;");
