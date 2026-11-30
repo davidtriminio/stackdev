@@ -324,6 +324,10 @@ cmd_preflight() {
     kv env_file "$([ -f "$ENV_FILE" ] && echo yes || echo no)"
     kv port "$(env_port)"
     kv domain "$(site_domain "$SVC")"
+    if [ -n "$DOMAIN" ]; then
+        local other; other="$(other_site_for_domain)"
+        kv domain_conflict "${other#"$ROOT"}"
+    fi
     kv deployed_content "$(head -n1 "$BACKUP_DIR/current.content" 2>/dev/null || true)"
     kv postgres "$(command -v psql >/dev/null 2>&1 && echo yes || echo no)"
     kv rsync "$(command -v rsync >/dev/null 2>&1 && echo yes || echo no)"
@@ -743,6 +747,22 @@ apache_vhost_path() {
     if [ -d "$ROOT/etc/apache2/sites-available" ]; then echo "$ROOT/etc/apache2/sites-available/$SVC.conf"; else echo "$ROOT/etc/httpd/conf.d/$SVC.conf"; fi
 }
 
+# The web server site, other than the ones this service owns, that already answers to $DOMAIN (nothing when there is none).
+# Writing the site of $SVC as well would leave two sites for one name, so the caller refuses instead.
+other_site_for_domain() {
+    [ -n "$DOMAIN" ] || return 0
+    local re="${DOMAIN//./\\.}" f
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        case "$(basename "$f")" in "$SVC.conf"|"$SVC"|"$SVC-le-ssl.conf"|*.bak) continue ;; esac
+        echo "$f"
+        return 0
+    done < <(grep -rlsE "^[[:space:]]*(server_name|ServerName|ServerAlias)[[:space:]]+([^#;]*[[:space:]])?$re([[:space:];]|\$)" \
+        "$ROOT/etc/apache2/sites-available" "$ROOT/etc/apache2/sites-enabled" "$ROOT/etc/httpd/conf.d" \
+        "$ROOT/etc/nginx/conf.d" "$ROOT/etc/nginx/sites-available" "$ROOT/etc/nginx/sites-enabled" 2>/dev/null)
+    return 0
+}
+
 # Tests the web server configuration. When it is rejected: shows why (last lines of the test), puts the previous site back
 # (or disables the new one) so the web server keeps working, and returns 1.
 config_test() {
@@ -834,6 +854,19 @@ cmd_provision() {
     fi
     [ -z "$(dotnet_bin)" ] && warn "dotnet was not found on the server"
     if [ -f "$vhost" ] && [ "$FORCE" != "yes" ]; then fail 11 "$vhost already exists (another site?)"; fi
+    local other; other="$(other_site_for_domain)"
+    local other_rel="${other#"$ROOT"}"
+    [ -z "$other" ] || fail 11 "The domain $DOMAIN is already served by $other_rel; remove that site or use another domain"
+
+    # Replacing: the old service must not run while its unit, settings and site are rewritten (it may be active, stopped or live elsewhere).
+    if service_exists "$SVC"; then
+        mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUPS" "$BACKUP_DIR" 2>/dev/null || true
+        if [ -f "$unit" ]; then cp -p "$unit" "$BACKUP_DIR/unit-$(date +%Y%m%d-%H%M%S)" || true; fi
+        systemctl stop "$SVC" >/dev/null 2>&1 || fail 30 "Could not stop the service; nothing was changed"
+        info "The previous service was stopped; it starts with the next deployment"
+        local unit_rel="${unit#"$ROOT"}"
+        if [ -d "$unit.d" ]; then warn "The service has override files in $unit_rel.d that still apply"; fi
+    fi
 
     step "Creating the service user and folders"
     if ! id "$SVC" >/dev/null 2>&1; then useradd --system --no-create-home --shell /sbin/nologin "$SVC" || fail 30 "Could not create the user $SVC"; fi

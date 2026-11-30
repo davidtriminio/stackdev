@@ -147,7 +147,10 @@ public static class RemoteText
         R(@"Not enough disk space \(need about (\d+) MB, (\d+) MB free\)", "No hay espacio suficiente en disco (hacen falta unos $1 MB y hay $2 MB libres)");
         R(@"Port (\d+) is already in use or assigned to another site", "El puerto $1 ya está en uso o asignado a otro sitio");
         R(@"The service '(.+)' already exists\. Deploy to it, or provision again with overwrite\.", "El servicio «$1» ya existe. Sube a él, o créalo de nuevo reemplazándolo.");
-        R(@"The service '(.+)' does not exist on this server\. Provision it first\.", "El servicio «$1» no existe en este servidor. Aprovisiónalo primero.");
+        R(@"The domain (\S+) is already served by (.+); remove that site or use another domain", "El dominio $1 ya lo atiende otro sitio ($2). Quítalo o usa otro dominio; así no quedarían dos sitios para el mismo nombre.");
+        E("The previous service was stopped; it starts with the next deployment", "El servicio anterior se detuvo; arranca con la próxima subida");
+        R(@"The service has override files in (\S+) that still apply", "El servicio tiene archivos de ajuste en $1 que siguen aplicándose");
+        R(@"The service '(.+)' does not exist on this server\. Provision it first\.","El servicio «$1» no existe en este servidor. Aprovisiónalo primero.");
         E("The port of the API is not known (ASPNETCORE_URLS is not in its settings).", "No sé en qué puerto corre la API (falta ASPNETCORE_URLS en su configuración)");
         R(@"Using (\S+)", "Uso $1 (es el servidor web que está en marcha)");
         E("There is no backup to go back to", "No hay una copia a la que volver");

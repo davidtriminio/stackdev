@@ -775,10 +775,18 @@ public sealed class ServerView : ScrollViewer
         var port = int.TryParse(pre.Value("suggested_port"), out var p) ? p : 5000;
 
         // 2) the form
-        var req = DeployDialogs.ProvisionForm(_owner, sv, service, dll, domain, port, api?.RuntimeMajor, auto, database, apiLabel);
+        var svForForm = sv;
+        var req = DeployDialogs.ProvisionForm(_owner, sv, service, dll, domain, port, api?.RuntimeMajor, auto, database, apiLabel, pre.Values,
+            (name, dom) =>
+            {
+                // ask again for the name and domain typed in the form: the service may exist, or another site may already answer to the domain
+                var again = DeployService.Preflight(svForForm, name, domain: dom);
+                return again.Ok ? again.Values : null;
+            });
         if (req is null) return;
 
         // 3) create it
+        if (req.Overwrite) _log($"Reemplazo «{req.Service}»: se rehacen el servicio, el .env y el sitio web (con copia del anterior). La base de datos y los uploads no se tocan; se generan claves nuevas.", Level.Warning);
         _log($"Creando {req.Service} en {sv.Name}…", Level.Info);
         var result = OperationWindow.Run(_owner, $"Crear {req.Service} en {sv.Name}", canCancel: false,
             (win, report, ct) => ProvisionService.Provision(req, report, ct),

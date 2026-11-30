@@ -9,6 +9,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - "Importar datos de mi base local": pick tables of the local Docker database (users and customers are pre-ticked), confirm by typing the service name, and they are copied to the server as INSERTs that skip existing rows. The temporary dump is removed locally and on the server.
 - "Dar rol de administrador": gives the Administrator role to a registered user by email.
 - The variables editor warns before saving when a `ConnectionStrings__*` value is a URL or a bare password instead of `Host=...;Database=...`.
+- "Reemplazar si el servicio ya existe" in the advanced options of "Crear API nueva" (off by default): stops the old service and rewrites its systemd unit, `.env` and web server site, keeping a copy of each. The database, uploads and earlier versions are untouched. It asks for the service name, like "Subir API". The form checks the server first and says when the service already exists (and when it looks installed by hand, without stackdev's folder or `.env`).
+- Creating an API is refused, before anything changes, when another web server site already answers to the domain, so a replacement never leaves two sites for one name.
 
 ## [0.3.0] - 2026-11-02
 

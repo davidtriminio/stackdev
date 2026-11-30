@@ -109,7 +109,7 @@ public static class ServerReadiness
             else list.Add(new("disk", CheckLevel.Ok, "Espacio en disco", $"{free} MB libres."));
         }
         if (Fact(f, "service_exists") == "yes")
-            list.Add(new("exists", CheckLevel.Warn, "Nombre del servicio", "Ya existe un servicio con ese nombre. Elige otro, o usa «Subir API» si es el mismo."));
+            list.Add(new("exists", CheckLevel.Warn, "Nombre del servicio", "Ya existe un servicio con ese nombre. Elige otro, usa «Subir API» si es el mismo, o marca «Reemplazar» en las opciones avanzadas del formulario para rehacerlo."));
         return list;
     }
 
