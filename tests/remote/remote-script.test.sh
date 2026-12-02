@@ -22,7 +22,8 @@ case "$cmd" in
   stop) echo inactive > "$ST/$1.state" ;;
   start|restart)
     svc="$1"
-    if [ -e "$SD_ROOT/var/www/$svc/BROKEN" ] || grep -qs '^BREAK=1' "$SD_ROOT/etc/$svc/$svc.env"; then echo failed > "$ST/$svc.state"; else echo active > "$ST/$svc.state"; fi ;;
+    if [ -e "$SD_ROOT/.failonce" ]; then rm -f "$SD_ROOT/.failonce"; echo failed > "$ST/$svc.state"
+    elif [ -e "$SD_ROOT/var/www/$svc/BROKEN" ] || grep -qs '^BREAK=1' "$SD_ROOT/etc/$svc/$svc.env"; then echo failed > "$ST/$svc.state"; else echo active > "$ST/$svc.state"; fi ;;
   is-active) q=0; [ "$1" = "--quiet" ] && { q=1; shift; }; s="$(cat "$ST/$1.state" 2>/dev/null || echo inactive)"; [ $q = 0 ] && echo "$s"; [ "$s" = active ]; exit $? ;;
   show) svc="$1"; shift; case "$1" in -p) p="$2";; esac
         case "$p" in User) echo "$svc";; Group) echo "$svc";; NRestarts) echo 0;; *) echo "";; esac ;;
@@ -357,6 +358,89 @@ exit 0
 printf 'ASPNETCORE_URLS=http://127.0.0.1:5070\n' > "$RUN/p4.env"
 o="$(R provision --svc mail-api --dll M.dll --domain mail.example.com --port 5070 --web apache --https yes --run-dir "$RUN" --env-file "$RUN/p4.env")"
 eq "$(code "$o")" 0 "provision with https and no email"; has "$o" "##KV https=ok" "provision issues the certificate without an email"
+
+
+echo "== domain change (site over a service that already has another domain)"
+printf '<VirtualHost *:443>\n    ServerName mail.example.com\n</VirtualHost>\n' > "$SD_ROOT/etc/httpd/conf.d/mail-api-le-ssl.conf"
+o="$(R site --svc mail-api --domain inbox.example.com --web apache)"
+eq "$(code "$o")" 0 "domain change exit"; has "$o" "##INFO The domain changes from mail.example.com to inbox.example.com" "the change is announced"
+has "$(cat "$SD_ROOT/etc/httpd/conf.d/mail-api.conf")" "ServerName inbox.example.com" "site rewritten for the new domain"
+hasnt "$(cat "$SD_ROOT/etc/httpd/conf.d/mail-api.conf")" "mail.example.com" "old domain gone from the site"
+[ ! -e "$SD_ROOT/etc/httpd/conf.d/mail-api-le-ssl.conf" ] && ok || bad "the https site of the old domain was moved aside"
+ls "$SD_ROOT/etc/httpd/conf.d"/mail-api-le-ssl.conf.stackdev-*.bak >/dev/null 2>&1 && ok || bad "the https site of the old domain was kept as a backup"
+o="$(R preflight --svc mail-api)"; has "$o" "##KV domain=inbox.example.com" "the service now answers on the new domain"
+printf '<VirtualHost *:80>\n    ServerName taken.example.com\n</VirtualHost>\n' > "$SD_ROOT/etc/httpd/conf.d/someone-else.conf"
+before="$(cat "$SD_ROOT/etc/httpd/conf.d/mail-api.conf")"
+o="$(R site --svc mail-api --domain taken.example.com --web apache)"
+eq "$(code "$o")" 11 "a domain served by another site is refused"; has "$o" "already served by /etc/httpd/conf.d/someone-else.conf" "the other site is named"
+eq "$(cat "$SD_ROOT/etc/httpd/conf.d/mail-api.conf")" "$before" "nothing changed when the domain is taken"
+o="$(R site --svc mail-api --domain inbox.example.com --web apache)"; eq "$(code "$o")" 0 "the same domain again is not a conflict"
+rm -f "$SD_ROOT/etc/httpd/conf.d/someone-else.conf"
+
+echo "== sqlite-import (replace the database, add the uploads, go back when it fails)"
+isvc=demo-api
+IDB="$SD_ROOT/var/lib/$isvc/$isvc.db"; IUP="$SD_ROOT/var/lib/$isvc/uploads"
+mkdir -p "$IUP"
+printf 'ASPNETCORE_URLS=http://127.0.0.1:5001\nConnectionStrings__Default=Data Source=/var/lib/%s/%s.db\nStorage__UploadsPath=/var/lib/%s/uploads\n' "$isvc" "$isvc" "$isvc" > "$SD_ROOT/etc/$isvc/$isvc.env"
+envbefore="$(cat "$SD_ROOT/etc/$isvc/$isvc.env")"
+reset_server() { printf 'old-db' > "$IDB"; printf 'old-wal' > "$IDB-wal"; printf 'old-shm' > "$IDB-shm"; rm -rf "$IUP"; mkdir -p "$IUP"; printf 'keep-me' > "$IUP/exists.jpg"; echo active > "$SD_ROOT/.state/$isvc.state"; rm -f "$SD_ROOT/.failonce"; rm -rf "$SD_ROOT/var/www/$isvc/BROKEN" "$SD_ROOT/var/backups/stackdev/$isvc"/db-*; }
+mkimport() { printf 'SQLite format 3\000new-data' > "$RUN/import.db"; IMP_SHA="$(sha "$RUN/import.db")"
+  local u="$T/up"; rm -rf "$u"; mkdir -p "$u/sub"; printf 'new-a' > "$u/a.jpg"; printf 'other' > "$u/exists.jpg"; printf 'new-b' > "$u/sub/b c.png"
+  tar -czf "$RUN/uploads.tgz" -C "$u" . ; UP_SHA="$(sha "$RUN/uploads.tgz")"; }
+SI() { R sqlite-import --svc $isvc --run-dir "$RUN" --db-file "$RUN/import.db" --sha256 "$IMP_SHA" "$@"; }
+
+reset_server; mkimport
+o="$(SI --uploads-bundle "$RUN/uploads.tgz" --uploads-sha256 "$UP_SHA" --wait 5)"
+eq "$(code "$o")" 0 "sqlite-import exit"; has "$o" "##STEP 7/7 Done" "sqlite-import steps"; has "$o" "##KV uploads_new=2" "two new uploads"; has "$o" "##KV uploads_kept=1" "one upload already there"
+has "$o" "##KV database=/var/lib/$isvc/$isvc.db" "database path"; has "$o" "##KV active=active" "service running"
+eq "$(tr -d '\0' < "$IDB")" "SQLite format 3new-data" "new database installed"
+[ ! -e "$IDB-wal" ] && [ ! -e "$IDB-shm" ] && ok || bad "-wal and -shm removed"
+eq "$(stat -c %a "$IDB")" 640 "database mode"
+bk="$(ls -d "$SD_ROOT/var/backups/stackdev/$isvc"/db-* | head -n1)"
+eq "$(cat "$bk/db")" old-db "the previous database is backed up"; eq "$(cat "$bk/db-wal")" old-wal "its wal is backed up too"
+eq "$(cat "$IUP/a.jpg")" new-a "new upload added"; eq "$(cat "$IUP/sub/b c.png")" new-b "upload with a space in a subfolder"; eq "$(cat "$IUP/exists.jpg")" keep-me "existing upload is not overwritten"
+eq "$(cat "$SD_ROOT/etc/$isvc/$isvc.env")" "$envbefore" "the env is not touched"
+[ ! -e "$RUN/import.db" ] && ok || bad "the uploaded database is removed from the server"
+
+echo "-- only the database (no uploads)"
+reset_server; mkimport
+o="$(SI --wait 5)"; eq "$(code "$o")" 0 "database-only exit"; has "$o" "##KV uploads_new=0" "no uploads added"; has "$o" "There are no uploaded files to add" "says there is nothing to add"
+
+echo "-- refused before anything changes"
+reset_server; mkimport
+o="$(R sqlite-import --svc $isvc --run-dir "$RUN" --db-file "$RUN/import.db" --sha256 "$(printf '0%.0s' $(seq 64))")"
+eq "$(code "$o")" 12 "corrupt upload refused"; eq "$(cat "$IDB")" old-db "database untouched after a corrupt upload"; eq "$(cat "$SD_ROOT/.state/$isvc.state")" active "service still running"
+mkimport; printf 'not a database at all' > "$RUN/import.db"; IMP_SHA="$(sha "$RUN/import.db")"
+o="$(SI)"; eq "$(code "$o")" 12 "a file that is not SQLite is refused"; has "$o" "not a SQLite database" "the reason is shown"; eq "$(cat "$IDB")" old-db "database untouched for a non-SQLite file"
+mkimport
+o="$(R sqlite-import --svc nope-api --run-dir "$RUN" --db-file "$RUN/import.db" --sha256 "$IMP_SHA")"; eq "$(code "$o")" 11 "a missing service is refused"
+mkimport; evil="$T/evil"; rm -rf "$evil"; mkdir -p "$evil/in"; printf x > "$evil/evil.txt"
+for kind in parent absolute; do
+  mkimport   # the uploaded database is shredded when an import is refused, so each round uploads it again
+  if [ "$kind" = parent ]; then tar -czP -f "$RUN/uploads.tgz" --transform='s,^.*/,../,' "$evil/evil.txt" 2>/dev/null; else tar -czP -f "$RUN/uploads.tgz" "$evil/evil.txt" 2>/dev/null; fi
+  UP_SHA="$(sha "$RUN/uploads.tgz")"
+  tar -tzf "$RUN/uploads.tgz" | grep -qE '^(/|\.\./)' && ok || bad "the test archive really has an unsafe path ($kind)"
+  o="$(SI --uploads-bundle "$RUN/uploads.tgz" --uploads-sha256 "$UP_SHA")"; eq "$(code "$o")" 12 "an upload with an unsafe path is refused ($kind)"; has "$o" "unsafe path" "the unsafe path is named ($kind)"
+  eq "$(cat "$IDB")" old-db "database untouched for an unsafe upload ($kind)"
+done
+sed -i 's|Data Source=/var/lib/[^;]*|Data Source=/tmp/elsewhere.db|' "$SD_ROOT/etc/$isvc/$isvc.env"
+mkimport; o="$(SI)"; eq "$(code "$o")" 11 "a database outside the data folder is refused"; has "$o" "not a SQLite file in its data folder" "the reason is shown for the path"
+printf '%s\n' "$envbefore" > "$SD_ROOT/etc/$isvc/$isvc.env"
+
+echo "-- a failed start goes back to the previous database and removes the new uploads"
+reset_server; mkimport; touch "$SD_ROOT/.failonce"
+o="$(SI --uploads-bundle "$RUN/uploads.tgz" --uploads-sha256 "$UP_SHA" --wait 5)"
+eq "$(code "$o")" 20 "failed start is rolled back"; has "$o" "Import failed: the service is not healthy" "the failure is explained"; has "$o" "The previous database is back" "the way back is reported"
+eq "$(cat "$IDB")" old-db "previous database restored"; eq "$(cat "$IDB-wal")" old-wal "previous wal restored"
+[ ! -e "$IUP/a.jpg" ] && [ ! -e "$IUP/sub/b c.png" ] && ok || bad "the uploads added by the failed import are removed"
+eq "$(cat "$IUP/exists.jpg")" keep-me "uploads that were already there stay"
+eq "$(cat "$SD_ROOT/.state/$isvc.state")" active "service is running again"
+ls -d "$SD_ROOT/var/backups/stackdev/$isvc"/db-* >/dev/null 2>&1 && ok || bad "the backup is kept"
+
+echo "-- when going back fails too it says where the backup is"
+reset_server; mkimport; touch "$SD_ROOT/var/www/$isvc/BROKEN"
+o="$(SI --wait 5)"; eq "$(code "$o")" 21 "failed rollback exit"; has "$o" "AND restoring the previous one failed" "says the rollback failed"; has "$o" "The backup is in /var/backups/stackdev/$isvc/db-" "names the backup"
+rm -f "$SD_ROOT/var/www/$isvc/BROKEN"; reset_server
 
 echo; echo "$PASS passed, $FAIL failed"
 rm -rf "$T"

@@ -497,7 +497,11 @@ public class ProvisionTests
         var msg = ReplaceGuard.Check(Req(false), ExistingKind.StackDev, null, null);
         Assert.NotNull(msg);
         Assert.Contains("Reemplazar", msg);
-        Assert.Contains("no parece de stackdev", ReplaceGuard.Check(Req(false), ExistingKind.Foreign, null, null));
+        var foreign = ReplaceGuard.Check(Req(false), ExistingKind.Foreign, null, null)!;
+        Assert.Contains("instalado a mano", foreign);
+        Assert.Contains("Hay que quitar ese servicio", foreign);
+        Assert.Contains("systemctl disable --now api-vitrine", foreign);
+        Assert.Contains("Reemplazar", foreign);
         Assert.Null(ReplaceGuard.Check(Req(false), ExistingKind.None, null, null));
     }
 

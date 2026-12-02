@@ -230,6 +230,10 @@ public sealed class ServerView : ScrollViewer
         extra.Children.Add(Button("Variables (.env)", () => _ = EditVariablesAsync(sv, svc)));
         extra.Children.Add(Button("Base de datos (scripts SQL)", () => _ = ApplySqlAsync(sv, svc)));
         extra.Children.Add(Button("Importar datos de mi base local", () => _ = ImportDataAsync(sv, svc)));
+        // only when the project itself says it uses SQLite (the service must exist too: it is checked when the button is pressed)
+        if (!string.IsNullOrEmpty(depl.Project) && ProjectHints.UsesSqlite(Paths.Resolve(s.Root, depl.Project)))
+            extra.Children.Add(Button("Importar mi base SQLite y archivos", () => _ = ImportSqliteAsync(sv, depl)));
+        extra.Children.Add(Button("Cambiar dominio", () => _ = ChangeDomainAsync(sv, depl)));
         extra.Children.Add(Button("Dar rol de administrador", () => _ = GrantAdminAsync(sv, svc)));
         extra.Children.Add(Button("Versiones anteriores", () => _ = VersionsAsync(sv, svc)));
         extra.Children.Add(Button("Actualizar estado", () => _ = QueryStatusAsync(force: true)));
@@ -746,7 +750,7 @@ public sealed class ServerView : ScrollViewer
             var domain1 = domain;
             var dns = string.IsNullOrWhiteSpace(domain1) ? null : await Task.Run(() => ProvisionService.CheckDns(ServerService.CleanDomain(domain1) ?? domain1, sv.Host));
             var ports = await Task.Run(() => ProvisionService.CheckPorts(sv.Host));
-            var items = ServerReadiness.Evaluate(new(pre.Values, sv.Web, api?.RuntimeMajor, ServerService.CleanDomain(domain), dns, WantHttps: true, PortsProblem: ports));
+            var items = ServerReadiness.Evaluate(new(pre.Values, sv.Web, api?.RuntimeMajor, ServerService.CleanDomain(domain), dns, WantHttps: true, PortsProblem: ports, ServiceName: service1));
             var choice = DeployDialogs.Readiness(_owner, sv, items);
             if (choice == DeployDialogs.ReadinessChoice.Cancel) return;
             if (choice == DeployDialogs.ReadinessChoice.Continue) break;
@@ -852,6 +856,121 @@ public sealed class ServerView : ScrollViewer
                 return;
             }
         }
+    }
+
+    // ------------------------------------------------------------ SQLite data and the domain
+
+    /// <summary>
+    /// Takes the local SQLite database and the uploaded files to the server: a private copy with the local addresses rewritten, the plan and the
+    /// warnings (confirmed by typing the service name), then upload, backup, replacement and check, with the way back done by the server script.
+    /// </summary>
+    private async Task ImportSqliteAsync(Server sv, DeploymentConfig depl)
+    {
+        var s = _session();
+        var service = depl.Service ?? "";
+        if (s is null || service.Length == 0) return;
+        if (!IsTrusted(sv) && (await TestAsync(sv) is null || !IsTrusted(sv))) return;
+
+        var setup = SqliteImportService.Inspect(s.Ctx, depl);
+        if (setup.Problem is not null) { _log("✘ " + setup.Problem, Level.Error); Dialogs.Info(_owner, setup.Problem); return; }
+        var source = SqliteDialogs.PickDatabase(_owner, setup.Databases);
+        if (source is null) return;
+
+        // it replaces the database of an API that is already there
+        _log($"Revisando {sv.Name}…", Level.Info);
+        var pre = await Task.Run(() => DeployService.Preflight(sv, service));
+        if (!pre.Ok)
+        {
+            var why = pre.LaunchError ?? pre.FailMessage ?? "No se pudo consultar el servidor.";
+            _log("✘ " + why, Level.Error);
+            Dialogs.Info(_owner, "No pude revisar el servidor:\n" + why);
+            return;
+        }
+        if (pre.Value("service_exists") != "yes")
+        {
+            Dialogs.Info(_owner, $"La API «{service}» todavía no existe en «{sv.Name}». Créala primero con «Crear API nueva» y sube su código; después importa la base.");
+            return;
+        }
+
+        _log("Haciendo una copia temporal de tu base (la original no se toca)…", Level.Info);
+        SqliteAnalysis analysis;
+        try { analysis = await Task.Run(() => SqliteImport.Analyze(source.Path, setup.Rewriter!)); }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+        {
+            _log("✘ No pude leer la base: " + ex.Message, Level.Error);
+            Dialogs.Info(_owner, "No pude leer la base local:\n" + ex.Message);
+            return;
+        }
+
+        // the private copy holds data and password hashes: it is deleted whatever happens from here on
+        using (analysis)
+        {
+            var lines = SqliteImportService.Summary(source, analysis, setup.Uploads, service, sv.Name, depl.Domain ?? "");
+            if (!SqliteDialogs.Confirm(_owner, lines, service)) { _log("Importación cancelada; la copia temporal se borró.", Level.Info); return; }
+
+            var outcome = OperationWindow.Run(_owner, $"Importar base y archivos a {service}", canCancel: false,
+                (win, report, ct) => SqliteImportService.Run(sv, service, depl.Dll ?? "", analysis, setup.Uploads, report, ct),
+                r => (r.Ok, r.Message));
+            if (outcome is null) return;
+            _log(outcome.Ok ? "Base y archivos importados." : outcome.Message, outcome.Ok ? Level.Ok : Level.Error);
+            SqliteDialogs.Result(_owner, outcome);
+        }
+        _state = null;
+        await QueryStatusAsync(force: true);
+    }
+
+    /// <summary>Moves an API that is already running to another domain: its web server site and certificate are redone, and the project remembers it.</summary>
+    private async Task ChangeDomainAsync(Server sv, DeploymentConfig depl)
+    {
+        var service = depl.Service ?? "";
+        if (service.Length == 0) return;
+        if (!IsTrusted(sv) && (await TestAsync(sv) is null || !IsTrusted(sv))) return;
+
+        var typed = Dialogs.Ask(_owner,
+            $"Dominio nuevo para «{service}» (ahora: {(string.IsNullOrWhiteSpace(depl.Domain) ? "ninguno" : depl.Domain)}).\n\nEscribe solo el dominio, sin https://. Su registro A debe apuntar a {sv.Host} (sin proxy si usas Cloudflare).",
+            depl.Domain);
+        if (typed is null) return;
+        var domain = ServerService.CleanDomain(typed);
+        if (domain is null || !Sh.Domain.IsMatch(domain)) { Dialogs.Info(_owner, "El dominio no es válido (por ejemplo: mi-api.midominio.com)."); return; }
+        if (string.Equals(domain, depl.Domain, StringComparison.OrdinalIgnoreCase)) { Dialogs.Info(_owner, "Ese ya es el dominio de este proyecto."); return; }
+
+        _log($"Revisando {sv.Name} y {domain}…", Level.Info);
+        var pre = await Task.Run(() => DeployService.Preflight(sv, service, domain: domain));
+        if (!pre.Ok)
+        {
+            var why = pre.LaunchError ?? pre.FailMessage ?? "No se pudo consultar el servidor.";
+            _log("✘ " + why, Level.Error);
+            Dialogs.Info(_owner, "No pude revisar el servidor:\n" + why);
+            return;
+        }
+        if (pre.Value("service_exists") != "yes") { Dialogs.Info(_owner, $"La API «{service}» no existe en «{sv.Name}». Créala primero con «Crear API nueva»."); return; }
+        if (ReplaceGuard.SiteConflict(pre.Values) is { } other) { Dialogs.Info(_owner, ReplaceGuard.ConflictMessage(domain, other)); return; }
+
+        var dns = await Task.Run(() => ProvisionService.CheckDns(domain, sv.Host));
+        var ports = await Task.Run(() => ProvisionService.CheckPorts(sv.Host));
+        var old = pre.Value("domain") is { Length: > 0 } onServer ? onServer : depl.Domain;
+        var question =
+            $"Vas a cambiar el dominio de «{service}»:\n\n    {(string.IsNullOrWhiteSpace(old) ? "—" : old)}   →   {domain}\n\n" +
+            $"· Se rehace el sitio de {sv.WebName} para el dominio nuevo (con copia del anterior) y se pide un certificado HTTPS nuevo.\n" +
+            "· El dominio anterior deja de funcionar.\n" +
+            "· La API, su base de datos, sus archivos y su .env no se tocan.\n" +
+            "· Lo que se guardó con el dominio anterior (por ejemplo, direcciones de imágenes en la base) sigue diciendo el anterior. Si tu web llama a la API por dominio, cámbialo allí y el origen CORS en «Variables».\n" +
+            (dns is null ? "" : $"\n⚠ {dns}") + (ports is null ? "" : $"\n⚠ {ports}") + "\n\n¿Cambio el dominio?";
+        if (!Dialogs.Confirm(_owner, question, false)) return;
+
+        var done = OperationWindow.Run(_owner, $"Cambiar el dominio de {service}", canCancel: false,
+            (win, report, ct) => ProvisionService.RepairSite(sv, service, domain, sv.Web, report, ct),
+            r => (r.Ok && !r.HttpsPending, r.Message));
+        if (done is null) return;
+        _log(done.Message, done.Ok ? (done.HttpsPending ? Level.Warning : Level.Ok) : Level.Error);
+        if (!done.Ok) return;
+
+        depl.Domain = domain;
+        _saveDeployment(depl);
+        Update();
+        _log($"Guardé el dominio nuevo: https://{domain}", Level.Ok);
+        if (done.HttpsPending)
+            _log("El certificado HTTPS quedó pendiente. Cuando el DNS apunte al servidor, repáralo desde «Direcciones y pruebas».", Level.Warning);
     }
 
     // ------------------------------------------------------------ variables and versions

@@ -67,6 +67,7 @@ Opciones comunes: `-p <ruta>` (proyecto), `--avd <nombre>`, `--modo debug|profil
 | `stackdev api start\|stop\|restart\|test\|build\|open\|logs\|logs-tab` | API |
 | `stackdev web start\|stop\|test\|build\|open\|install\|logs\|logs-tab` | Web |
 | `stackdev db start\|stop\|psql\|logs\|backup\|restore [--archivo X]\|recreate` | Postgres |
+| `stackdev db import-sqlite [--base X] [--si]` | Lleva tu base SQLite local y tus uploads al servidor (lo mismo que «Importar mi base SQLite y archivos»). `--si` solo contesta la pregunta de confirmación: la copia de seguridad del servidor se hace siempre |
 | `stackdev emu start [--avd X] [--cold]\|stop\|switch\|kill\|cold` | Emulador |
 | `stackdev app run\|stop\|analyze\|test\|format\|gen\|pub-get\|clean\|mode` | Flutter |
 | `stackdev run "<comando>" --in api\|web\|movil\|raiz\|<carpeta>` | Cualquier comando en una carpeta (con las variables de la API si corresponde) |
@@ -149,10 +150,12 @@ Sección **Servidor** de la ventana. Todo corre por SSH desde tu PC y no depende
 |---|---|
 | **Verificar y probar** | La primera vez muestra la huella SSH del servidor para que la compares; desde ahí solo se conecta si coincide (`known_hosts` propio, `StrictHostKeyChecking=yes`). |
 | **Subir API** | Publica el proyecto web que detecta en la solución, revisa que no lleve archivos sensibles (`.env`, `appsettings.Development.json`, `.pdb`, claves, bases locales), pide confirmación escribiendo el nombre del servicio, sube un paquete con SHA-256, guarda una copia de la versión actual, reemplaza, espera a que el servicio esté sano y, si no lo está, vuelve solo a la versión anterior. |
-| **Aprovisionar API nueva** | Crea usuario, carpetas, `.env` con secretos generados, servicio systemd, sitio de Apache o Nginx, firewall, SELinux y certificado HTTPS. |
+| **Crear API nueva** | Crea usuario, carpetas, `.env` con secretos generados, servicio systemd, sitio de Apache o Nginx, firewall, SELinux y certificado HTTPS. |
 | **Variables (.env)** | Edita el `.env` del servidor con los secretos ocultos; guarda copia y, si el servicio no arranca con los valores nuevos, restaura el anterior. |
 | **Base de datos (scripts SQL)** | Sube una carpeta de archivos `.sql` y los aplica por orden de nombre a la base PostgreSQL de la API, con el usuario de esa base (la base y el usuario se leen de la cadena de conexión del `.env`). Para crear las tablas la primera vez, sin copiar scripts a mano. |
 | **Importar datos de mi base local** | Elige tablas de tu Postgres en Docker (usuarios y clientes vienen marcadas), confirmas escribiendo el nombre del servicio y se copian al servidor como INSERTs que no tocan filas existentes. El volcado temporal se borra aquí y en el servidor. |
+| **Importar mi base SQLite y archivos** | Solo si el proyecto usa SQLite y el servicio ya existe. Detecta tu base (muestra archivo, tamaño y fecha; puedes elegir otra), hace una copia consistente sin tocar el original (`VACUUM INTO`, sin `sqlite3.exe`), cuenta por tabla las filas con tu dirección local (`api.url`, p. ej. `http://localhost:5044`) y las reescribe a `https://<dominio>` solo en la copia, hasta no dejar ningún «localhost». Sube también la carpeta de uploads (sin sobrescribir lo que ya esté), todo por la misma conexión SSH. Muestra la última migración de EF Core y los avisos (usuarios y claves vienen de tu base; `Admin__Password` deja de usarse), pide escribir el nombre del servicio, guarda copia de la base del servidor, la reemplaza (sin `-wal`/`-shm`, con el dueño del servicio) y, si algo falla, restaura la anterior y quita los uploads añadidos. Al final comprueba la API y te da la dirección de una imagen importada. La copia temporal se borra siempre. |
+| **Cambiar dominio** | Mueve una API que ya funciona a otro dominio: comprueba DNS y puertos, avisa si otro sitio ya atiende ese dominio, rehace el sitio del servidor web (con copia), pide el certificado nuevo y lo anota en el proyecto. No toca la API, su base ni su `.env`. |
 | **Dar rol de administrador** | Da el rol Administrator a un usuario ya registrado, por correo. |
 | **Versiones anteriores** | Vuelve a cualquiera de las últimas versiones guardadas (se conservan 5). |
 

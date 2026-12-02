@@ -27,6 +27,8 @@ It started as a PowerShell menu for a **.NET API + Angular web + Flutter app + P
 - **Edit the server's `.env`** with hidden secrets and automatic restore if the service stops starting.
 - **Apply SQL scripts** from a folder to the API's database, in name order and as its own database user (tables for a first run, no `psql` by hand).
 - **Copy data from your local database** (for example users and customers) and **grant the administrator role** by email, both with a confirmation first.
+- **Import my SQLite database and files** (also `stackdev db import-sqlite`): a consistent private copy of your local SQLite file (the original is never touched), the local addresses (`api.url`) rewritten to `https://<domain>` in the copy only with a per-table count first, the uploads folder sent over the same SSH connection without overwriting what is already there, a backup of the server's database, and a rollback of both if the service does not come back healthy. The temporary copy is always deleted.
+- **Change domain** of an API that already runs: checks DNS and ports, refuses a domain another site already answers, redoes the web site and certificate.
 
 Everything is guided with forms in one window. Every remote command has a time limit and a Cancel button, so nothing waits forever.
 

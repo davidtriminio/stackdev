@@ -40,11 +40,19 @@ public static class ReplaceGuard
     /// <summary>Whether the request really replaces: the box is checked and there is something to replace. Without a service, <c>--force</c> would only switch off the other checks.</summary>
     public static bool ShouldOverwrite(bool boxChecked, ExistingKind existing) => boxChecked && existing != ExistingKind.None;
 
+    /// <summary>
+    /// A service that exists but was not made by stackdev: what that means and the ways out. «Subir API» cannot use it
+    /// (there is no app folder), so it has to be removed or replaced before stackdev can manage it.
+    /// </summary>
+    public static string ForeignExplanation(string service) =>
+        $"«{service}» es un servicio instalado a mano: existe en systemd pero no tiene la carpeta /var/www/{service} ni el .env de stackdev, así que «Subir API» no puede usarlo. " +
+        $"Hay que quitar ese servicio antes de crear el nuevo: en el servidor, «sudo systemctl disable --now {service}», borra /etc/systemd/system/{service}.service y ejecuta «sudo systemctl daemon-reload». " +
+        "O marca «Reemplazar si el servicio ya existe» en las opciones avanzadas y stackdev lo detiene y lo rehace (con copia del anterior).";
+
     /// <summary>The text for the form when the service already exists and the box is off.</summary>
     public static string ExistsMessage(string service, ExistingKind existing) => existing switch
     {
-        ExistingKind.Foreign => $"El servicio «{service}» ya existe en el servidor y no parece de stackdev (no tiene su carpeta en /var/www ni su .env). " +
-                                "Marca «Reemplazar si el servicio ya existe» para rehacerlo, o usa otro nombre.",
+        ExistingKind.Foreign => ForeignExplanation(service),
         ExistingKind.StackDev => $"Este servicio ya existe. Marca «Reemplazar si el servicio ya existe» o sube a él con «Subir API».",
         _ => "",
     };

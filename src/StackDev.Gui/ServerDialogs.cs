@@ -181,7 +181,7 @@ public static class ServerDialogs
             find.IsEnabled = true;
             find.Content = "Buscar APIs ya instaladas en este servidor…";
             if (err is not null) { Dialogs.Confirm(w, err, true); return; }
-            if (apis.Count == 0) { Dialogs.Confirm(w, "No encontré servicios .NET instalados en ese servidor. Si es una API nueva, usa «Aprovisionar API nueva».", true); return; }
+            if (apis.Count == 0) { Dialogs.Confirm(w, "No encontré servicios .NET instalados en ese servidor. Si es una API nueva, usa «Crear API nueva».", true); return; }
             var i = Dialogs.Choose(w, "APIs .NET instaladas en el servidor", apis.Select(a => $"{a.Service}   ·   {a.Dll}   ·   {a.State}").ToList(), 0);
             if (i < 0) return;
             service.Text = apis[i].Service;
