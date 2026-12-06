@@ -262,7 +262,7 @@ public static class Detector
                 var wanted = port > 0 ? port : 4200;
                 while (used.Contains(wanted)) wanted++;
                 cfg.Url = port > 0 ? Regex.Replace(cfg.Url!, @"(://[^/:]+):\d+", $"$1:{wanted}") : $"http://localhost:{wanted}";
-                if (start.Length > 0) start = Services.ServiceManager.AppendArg(start, $"--port {wanted}");
+                if (start.Length > 0) start = WithPort(start, wanted);
                 port = wanted;
             }
             used.Add(port);
@@ -274,6 +274,71 @@ public static class Detector
         }
         return web;
     }
+
+    /// <summary>
+    /// Adds to a project's existing web part the interfaces detection finds that it does not have yet (matched by folder or
+    /// address). Nothing the user set is changed: the main interface keeps its folder, address and commands. A found interface
+    /// whose port is taken gets the next free one. Returns the interfaces added (empty: nothing to add, <paramref name="web"/> untouched).
+    /// </summary>
+    public static List<WebAppConfig> AddMissingWebApps(WebConfig web, WebConfig? detected, string apiUrl = "")
+    {
+        var added = new List<WebAppConfig>();
+        if (detected is null) return added;
+
+        var known = new List<(string Folder, int Port)> { (Norm(web.Folder), ProjectContext.PortFromUrl(web.Url)) };
+        foreach (var a in web.Apps ?? new List<WebAppConfig>())
+            known.Add((Norm(string.IsNullOrWhiteSpace(a.Folder) ? web.Folder : a.Folder), ProjectContext.PortFromUrl(a.Url)));
+        var used = known.Select(k => k.Port).Where(p => p > 0).ToHashSet();
+        var apiPort = ProjectContext.PortFromUrl(apiUrl);
+        if (apiPort > 0) used.Add(apiPort);
+
+        // What detection calls the main interface may be an app here (the user's main one is kept as it is), and vice versa.
+        var candidates = new List<WebAppConfig>();
+        if (!string.IsNullOrWhiteSpace(detected.Folder))
+            candidates.Add(new WebAppConfig { Name = detected.Name, Url = detected.Url, Folder = detected.Folder, Start = detected.Start, Install = detected.Install });
+        candidates.AddRange(detected.Apps ?? new List<WebAppConfig>());
+
+        foreach (var c in candidates)
+        {
+            var folder = Norm(string.IsNullOrWhiteSpace(c.Folder) ? detected.Folder : c.Folder);
+            if (known.Any(k => k.Folder == folder)) continue;   // this folder is already one of its interfaces
+
+            var port = ProjectContext.PortFromUrl(c.Url);
+            var start = c.Start ?? "";
+            var url = c.Url;
+            if (port <= 0 || used.Contains(port))
+            {
+                var wanted = port > 0 ? port : 4200;
+                while (used.Contains(wanted)) wanted++;
+                url = port > 0 ? Regex.Replace(c.Url!, @"(://[^/:]+):\d+", $"$1:{wanted}") : $"http://localhost:{wanted}";
+                if (start.Length > 0) start = WithPort(start, wanted);
+                port = wanted;
+            }
+            used.Add(port);
+            known.Add((folder, port));
+
+            var name = string.IsNullOrWhiteSpace(c.Name) ? Titled(folder) : c.Name!;
+            var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { string.IsNullOrWhiteSpace(web.Name) ? "Web" : web.Name! };
+            foreach (var a in (web.Apps ?? new List<WebAppConfig>()).Concat(added)) taken.Add(a.Name ?? "");
+            var unique = name;
+            for (var n = 2; taken.Contains(unique); n++) unique = $"{name} {n}";
+
+            added.Add(new WebAppConfig { Name = unique, Url = url, Folder = c.Folder, Start = start, Install = c.Install });
+        }
+
+        if (added.Count == 0) return added;
+        web.Apps = (web.Apps ?? new List<WebAppConfig>()).Concat(added).ToList();
+        if (string.IsNullOrWhiteSpace(web.Name)) web.Name = LooksLikeAdmin(web.Folder ?? "") ? "Administración" : "Usuario";
+        return added;
+
+        static string Norm(string? f) => (f ?? "").Replace('\\', '/').Trim().TrimEnd('/').ToLowerInvariant() is { Length: > 0 } s ? s : ".";
+    }
+
+    /// <summary>The command with its <c>--port</c> changed (or added when it has none).</summary>
+    private static string WithPort(string command, int port) =>
+        Regex.IsMatch(command, @"--port[= ]\d+")
+            ? Regex.Replace(command, @"--port([= ])\d+", $"--port${{1}}{port}")
+            : Services.ServiceManager.AppendArg(command, $"--port {port}");
 
     private static WebConfig AngularWeb(string root, string pkg)
     {

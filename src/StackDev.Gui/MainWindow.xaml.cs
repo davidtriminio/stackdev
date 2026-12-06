@@ -597,6 +597,14 @@ public partial class MainWindow : Window
                     buttons.Children.Add(open);
                 }
 
+            // Look again for other frontends (an admin panel added later) and offer to add them.
+            if (section == "WEB")
+            {
+                var more = new Button { Content = Icons.WithGlyph(Icons.ActionGlyph("install"), "Buscar más interfaces"), Style = (Style)FindResource("BtnChip"), ToolTip = "Vuelve a detectar los frontends del proyecto y agrega los que falten" };
+                more.Click += async (_, _) => await FindMoreWebsAsync();
+                buttons.Children.Add(more);
+            }
+
             var content = new StackPanel();
             content.Children.Add(header);
             content.Children.Add(detail);
@@ -1287,6 +1295,31 @@ public partial class MainWindow : Window
         if (_s is null) return;
         var url = _s.Ctx.UrlToOpen(ProjectComponent.Web) ?? _s.Ctx.UrlToOpen(ProjectComponent.Api) ?? "https://example.com";
         _s.Executor.OpenBrowser(url);
+    }
+
+    /// <summary>
+    /// Detects the project's frontends again and adds the ones the web part does not have yet (it keeps everything already set).
+    /// Shows what would be added and asks first.
+    /// </summary>
+    private async Task FindMoreWebsAsync()
+    {
+        if (_s is null || _busy) return;
+        var s = _s;
+        var detected = await Task.Run(() => StackDev.Core.Detection.Detector.Detect(s.Root));
+        var copy = ConfigJson.Read(ConfigJson.Write(s.Ctx.Config));
+        if (copy.Web is null) return;
+        var added = StackDev.Core.Detection.Detector.AddMissingWebApps(copy.Web, detected.Config.Web, copy.Api?.Url ?? "");
+        if (added.Count == 0)
+        {
+            Dialogs.Info(this, "No encontré más interfaces web que las que ya tienes.");
+            return;
+        }
+        var lines = string.Join("\n", added.Select(a => $"• {a.Name}: {a.Folder}  →  {a.Url}"));
+        if (!Dialogs.Confirm(this, $"Encontré {added.Count} más:\n\n{lines}\n\nSe agregan a la configuración; lo que ya tienes no cambia. ¿Agregarlas?")) return;
+        await RunAsync("Guardar interfaces web", x => { x.ApplyConfig(copy); return true; });
+        _mon?.Refresh();
+        BuildAll();
+        _ui.Write($"Interfaces web agregadas: {string.Join(", ", added.Select(a => a.Name))}.", Level.Ok);
     }
 
     private async void CfgComponents_Click(object sender, RoutedEventArgs e)

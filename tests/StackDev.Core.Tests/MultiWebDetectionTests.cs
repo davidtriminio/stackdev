@@ -132,6 +132,81 @@ public sealed class MultiWebDetectionTests : IDisposable
         Assert.Equal(new[] { 4200, 4201 }, ctx.WebPorts);
     }
 
+    private WebConfig Existing(string json) => ConfigJson.Read(json).Web!;
+
+    [Fact]
+    public void Finding_again_adds_the_admin_and_keeps_what_the_user_set()
+    {
+        Angular("frontend/web");
+        Angular("frontend/admin");
+        var web = Existing("""{ "web": { "folder": "frontend/web", "url": "http://localhost:4202", "start": "pnpm dev", "test": "mi test" } }""");
+
+        var added = Detector.AddMissingWebApps(web, Detect().Config.Web);
+
+        var app = Assert.Single(added);
+        Assert.Equal("Administración", app.Name);
+        Assert.Equal("frontend/admin", app.Folder);
+        Assert.Equal("http://localhost:4201", app.Url);          // free: the user's main one is on 4202
+        Assert.Equal("pnpm dev", web.Start);
+        Assert.Equal("http://localhost:4202", web.Url);
+        Assert.Equal("mi test", web.Test);
+        Assert.Equal("Usuario", web.Name);
+        Assert.Same(app, Assert.Single(web.Apps!));
+    }
+
+    [Fact]
+    public void Finding_again_takes_a_port_that_is_not_the_users()
+    {
+        Angular("web");
+        Angular("admin");
+        var web = Existing("""{ "web": { "folder": "web", "url": "http://localhost:4201", "start": "pnpm start --port 4201" } }""");
+
+        var app = Assert.Single(Detector.AddMissingWebApps(web, Detect().Config.Web));
+
+        Assert.Equal("http://localhost:4202", app.Url);
+        Assert.Equal("pnpm start --port 4202", app.Start);
+    }
+
+    [Fact]
+    public void Finding_again_adds_nothing_when_the_interfaces_are_already_there()
+    {
+        Angular("web");
+        Angular("admin");
+        var web = Existing("""
+            { "web": { "folder": "web", "url": "http://localhost:4200",
+                       "apps": [ { "name": "Panel", "folder": "admin", "url": "http://localhost:4300", "start": "pnpm start" } ] } }
+            """);
+
+        Assert.Empty(Detector.AddMissingWebApps(web, Detect().Config.Web));
+        Assert.Single(web.Apps!);
+        Assert.Equal("Panel", web.Apps![0].Name);
+    }
+
+    [Fact]
+    public void Finding_again_with_a_single_frontend_changes_nothing()
+    {
+        Angular("web");
+        var web = Existing("""{ "web": { "folder": "web", "url": "http://localhost:4200" } }""");
+
+        Assert.Empty(Detector.AddMissingWebApps(web, Detect().Config.Web));
+        Assert.Null(web.Apps);
+        Assert.Null(web.Name);
+    }
+
+    [Fact]
+    public void Finding_again_when_the_users_main_is_the_admin_adds_the_public_site()
+    {
+        Angular("web");
+        Angular("admin");
+        var web = Existing("""{ "web": { "folder": "admin", "url": "http://localhost:4200" } }""");
+
+        var app = Assert.Single(Detector.AddMissingWebApps(web, Detect().Config.Web));
+
+        Assert.Equal("web", app.Folder);
+        Assert.Equal("Administración", web.Name);
+        Assert.Equal("http://localhost:4201", app.Url);
+    }
+
     [Fact]
     public void An_app_without_a_command_of_its_own_is_not_launched_apart()
     {
