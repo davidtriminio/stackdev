@@ -207,6 +207,77 @@ public sealed class MultiWebDetectionTests : IDisposable
         Assert.Equal("http://localhost:4201", app.Url);
     }
 
+    private void Workspace(string folder, string angularJson, string pm = "pnpm-lock.yaml")
+    {
+        Write($"{folder}/package.json", """{ "scripts": { "start": "ng serve" }, "dependencies": { "@angular/core": "19.0.0" } }""");
+        Write($"{folder}/angular.json", angularJson);
+        Write($"{folder}/{pm}", "");
+    }
+
+    private const string TwoApps = """
+        { "projects": {
+            "catrashop-web": { "projectType": "application", "root": "", "architect": { "serve": { "builder": "@angular/build:dev-server", "options": { "proxyConfig": "proxy.conf.json" } } } },
+            "catrashop-admin": { "projectType": "application", "root": "projects/catrashop-admin", "architect": { "serve": { "builder": "@angular/build:dev-server", "options": { "port": 4300 } } } },
+            "shared": { "projectType": "library", "root": "shared" }
+        } }
+        """;
+
+    [Fact]
+    public void One_workspace_with_two_applications_gives_the_admin_its_own_serve_command()
+    {
+        Workspace("frontend", TwoApps);
+
+        var web = Detect().Config.Web!;
+
+        Assert.Equal("frontend", web.Folder);
+        Assert.Equal("Usuario", web.Name);
+        Assert.Equal("http://localhost:4200", web.Url);
+        Assert.Equal("pnpm exec ng serve catrashop-web", web.Start);
+        var admin = Assert.Single(web.Apps!);
+        Assert.Equal("Administración", admin.Name);
+        Assert.Equal("frontend", admin.Folder);
+        Assert.Equal("http://localhost:4300", admin.Url);
+        Assert.Equal("pnpm exec ng serve catrashop-admin --port 4300", admin.Start);
+    }
+
+    [Fact]
+    public void A_library_is_not_a_second_interface()
+    {
+        Workspace("frontend", """
+            { "projects": {
+                "site": { "projectType": "application", "architect": { "serve": { "options": {} } } },
+                "ui": { "projectType": "library", "architect": { "build": {} } } } }
+            """);
+
+        Assert.Null(Detect().Config.Web!.Apps);
+    }
+
+    [Fact]
+    public void The_workspace_commands_use_the_package_manager_of_the_project()
+    {
+        Workspace("frontend", TwoApps, pm: "package-lock.json");
+
+        var web = Detect().Config.Web!;
+
+        Assert.Equal("npx ng serve catrashop-web", web.Start);
+        Assert.Equal("npx ng serve catrashop-admin --port 4300", web.Apps![0].Start);
+    }
+
+    [Fact]
+    public void Finding_again_adds_the_workspace_admin_to_a_project_configured_with_pnpm_start()
+    {
+        Workspace("frontend", TwoApps);
+        var web = Existing("""{ "web": { "folder": "frontend", "url": "http://localhost:4202", "start": "pnpm start" } }""");
+
+        var added = Detector.AddMissingWebApps(web, Detect().Config.Web);
+
+        var admin = Assert.Single(added);
+        Assert.Equal("Administración", admin.Name);
+        Assert.Equal("pnpm exec ng serve catrashop-admin --port 4300", admin.Start);
+        Assert.Equal("pnpm start", web.Start);       // untouched
+        Assert.Empty(Detector.AddMissingWebApps(web, Detect().Config.Web));   // a second time there is nothing left
+    }
+
     [Fact]
     public void An_app_without_a_command_of_its_own_is_not_launched_apart()
     {

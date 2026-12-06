@@ -4,6 +4,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+- Several web interfaces are also found when they are applications of one Angular workspace (one `package.json` and `angular.json` with `ng serve <name>`), not only when they live in separate folders. Each gets its own `ng serve` command and the port its `angular.json` fixes; libraries are ignored. "Buscar más interfaces" recognises them even if the main web was set up with `pnpm start`.
+
 ## [0.4.0] - 2026-12-05
 
 ### Added
