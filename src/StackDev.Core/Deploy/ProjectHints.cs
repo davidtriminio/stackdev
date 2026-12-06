@@ -5,7 +5,11 @@ namespace StackDev.Core.Deploy;
 /// <summary>What the project itself says about what it needs, so the user does not have to answer questions the code already answers.</summary>
 public static class ProjectHints
 {
-    public sealed record DatabaseHint(DatabaseKind Kind, string Reason);
+    /// <param name="Guessed">True when nothing in the project said so and <paramref name="Kind"/> is only the default.</param>
+    public sealed record DatabaseHint(DatabaseKind Kind, string Reason, bool Guessed = false);
+
+    /// <summary>True when the project itself says it uses SQLite (package or connection string), not just the default guess.</summary>
+    public static bool UsesSqlite(string projectPath) => DetectDatabase(projectPath) is { Kind: DatabaseKind.Sqlite, Guessed: false };
 
     /// <summary>
     /// Looks at the packages of the .csproj and at the connection strings of appsettings.json.
@@ -28,7 +32,7 @@ public static class ProjectHints
             return new(DatabaseKind.Postgres, "la cadena de conexión de appsettings.json parece de PostgreSQL");
         if (Regex.IsMatch(settings, @"Data Source\s*=.*\.(db|sqlite)", RegexOptions.IgnoreCase))
             return new(DatabaseKind.Sqlite, "la cadena de conexión de appsettings.json es de SQLite");
-        return new(DatabaseKind.Sqlite, "no encontré una base de datos en el proyecto; SQLite es lo más simple");
+        return new(DatabaseKind.Sqlite, "no encontré una base de datos en el proyecto; SQLite es lo más simple", Guessed: true);
     }
 
     private static string Safe(Func<string> read)

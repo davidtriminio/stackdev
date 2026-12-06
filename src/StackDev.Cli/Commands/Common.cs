@@ -45,8 +45,8 @@ public class CommonSettings : CommandSettings
     [Description("No mover la ventana del emulador.")]
     public bool NoCenter { get; init; }
 
-    [CommandOption("-y|--si")]
-    [Description("Contesta «sí» a todas las preguntas (para scripts).")]
+    [CommandOption("-y|--si|--yes")]
+    [Description("Contesta «sí» a todas las preguntas (para scripts). No salta las copias de seguridad.")]
     public bool Yes { get; init; }
 
     [CommandOption("-d|--dispositivo <SERIAL>")]

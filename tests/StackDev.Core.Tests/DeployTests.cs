@@ -456,4 +456,84 @@ public class ProvisionTests
         };
         Assert.NotNull(ProvisionService.Validate(r));
     }
+
+    private static ProvisionRequest Req(bool overwrite) => new()
+    {
+        Server = new StackDev.Core.Servers.Server { Name = "t", Host = "203.0.113.10" },
+        Service = "api-vitrine", Dll = "Vitrine.Api.dll", Domain = "vitrine-api.example.com", Port = 5010, Overwrite = overwrite,
+    };
+
+    private static Dictionary<string, string> Facts(string exists, string appDir = "yes", string envFile = "yes", string conflict = "") => new()
+    {
+        ["service_exists"] = exists, ["app_dir"] = appDir, ["env_file"] = envFile, ["domain_conflict"] = conflict,
+    };
+
+    [Fact]
+    public void ForceIsSentOnlyWhenReplacing()
+    {
+        Assert.DoesNotContain("--force", ProvisionService.BuildArgs(Req(false), "/tmp/run"));
+        var args = ProvisionService.BuildArgs(Req(true), "/tmp/run");
+        Assert.Contains("--force", args);
+        Assert.Equal("api-vitrine", args[args.IndexOf("--svc") + 1]);
+    }
+
+    [Fact]
+    public void ReplacingIsOffByDefault() => Assert.False(Req(false).Overwrite);
+
+    [Fact]
+    public void ClassifiesWhatTheServerHas()
+    {
+        Assert.Equal(ExistingKind.None, ReplaceGuard.Classify(Facts("no")));
+        Assert.Equal(ExistingKind.StackDev, ReplaceGuard.Classify(Facts("yes")));
+        Assert.Equal(ExistingKind.StackDev, ReplaceGuard.Classify(Facts("yes", appDir: "no")));
+        Assert.Equal(ExistingKind.StackDev, ReplaceGuard.Classify(Facts("yes", envFile: "no")));
+        Assert.Equal(ExistingKind.Foreign, ReplaceGuard.Classify(Facts("yes", appDir: "no", envFile: "no")));
+        Assert.Equal(ExistingKind.None, ReplaceGuard.Classify(new Dictionary<string, string>()));
+    }
+
+    [Fact]
+    public void AnExistingServiceIsRefusedUntilTheBoxIsChecked()
+    {
+        var msg = ReplaceGuard.Check(Req(false), ExistingKind.StackDev, null, null);
+        Assert.NotNull(msg);
+        Assert.Contains("Reemplazar", msg);
+        var foreign = ReplaceGuard.Check(Req(false), ExistingKind.Foreign, null, null)!;
+        Assert.Contains("instalado a mano", foreign);
+        Assert.Contains("Hay que quitar ese servicio", foreign);
+        Assert.Contains("systemctl disable --now api-vitrine", foreign);
+        Assert.Contains("Reemplazar", foreign);
+        Assert.Null(ReplaceGuard.Check(Req(false), ExistingKind.None, null, null));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("api-vitrin", false)]
+    [InlineData("API-VITRINE", false)]
+    [InlineData("api-vitrine", true)]
+    [InlineData("  api-vitrine ", true)]
+    public void ReplacingNeedsTheServiceNameTyped(string? typed, bool accepted)
+    {
+        var msg = ReplaceGuard.Check(Req(true), ExistingKind.StackDev, null, typed);
+        Assert.Equal(accepted, msg is null);
+    }
+
+    [Fact]
+    public void NothingIsAskedWhenThereIsNothingToReplace()
+    {
+        Assert.False(ReplaceGuard.ShouldOverwrite(true, ExistingKind.None));
+        Assert.False(ReplaceGuard.ShouldOverwrite(false, ExistingKind.StackDev));
+        Assert.True(ReplaceGuard.ShouldOverwrite(true, ExistingKind.Foreign));
+        Assert.Null(ReplaceGuard.Check(Req(false), ExistingKind.None, null, null));
+    }
+
+    [Fact]
+    public void AnotherSiteForTheDomainBlocksEvenWhenReplacing()
+    {
+        Assert.Equal("/etc/apache2/sites-available/old.conf", ReplaceGuard.SiteConflict(Facts("yes", conflict: "/etc/apache2/sites-available/old.conf")));
+        Assert.Null(ReplaceGuard.SiteConflict(Facts("yes")));
+        var msg = ReplaceGuard.Check(Req(true), ExistingKind.StackDev, "/etc/apache2/sites-available/old.conf", "api-vitrine");
+        Assert.NotNull(msg);
+        Assert.Contains("old.conf", msg);
+    }
 }

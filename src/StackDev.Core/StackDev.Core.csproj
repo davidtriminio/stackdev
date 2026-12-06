@@ -9,4 +9,7 @@
     <!-- The project profiles that ship with the application (data, not code). -->
     <EmbeddedResource Include="Detection\Profiles\profiles.json" LogicalName="StackDev.Core.Detection.Profiles.profiles.json" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.11" />
+  </ItemGroup>
 </Project>

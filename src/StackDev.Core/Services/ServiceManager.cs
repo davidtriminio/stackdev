@@ -49,10 +49,14 @@ public sealed class ServiceManager
         if (!_s.Ctx.Has(c)) return new(ServiceCode.NoConfig, "no configurado");
         var key = KeyOf(c);
         var url = _s.Ctx.Url(c);
-        var live = Registry.Live(key);
-        if (Ports.IsListening(_s.Ctx.Port(c))) return new(ServiceCode.Running, "CORRIENDO", url, live?.Id);
+        var live = AnyLive(c);
+        var (up, total) = ListeningPorts(c);
+        // A web with several interfaces is running when all of them answer; one that was started elsewhere counts by its main port.
+        if (total > 0 && (up == total || (live is null && Ports.IsListening(_s.Ctx.Port(c)))))
+            return new(ServiceCode.Running, "CORRIENDO", url, live?.Id);
         if (live is not null)
         {
+            if (up > 0) return new(ServiceCode.Starting, $"ARRANCANDO ({up} de {total} interfaces)", url, live.Id);
             if (PendingPrompt(key) is { } question) return new(ServiceCode.WaitingInput, "ESPERA TU RESPUESTA", url, live.Id, question);
             return new(ServiceCode.Starting, "ARRANCANDO", url, live.Id);
         }
@@ -60,6 +64,24 @@ public sealed class ServiceManager
         if (code is not null && code != "0")
             return new(ServiceCode.Error, $"TERMINÓ (código {code}): revisa el log");
         return new(ServiceCode.Stopped, "DETENIDA");
+    }
+
+    /// <summary>The live process of the component; for the web, also the ones of its interfaces that start apart.</summary>
+    private Process? AnyLive(ProjectComponent c)
+    {
+        var p = Registry.Live(KeyOf(c));
+        if (p is not null || c != ProjectComponent.Web) return p;
+        foreach (var app in _s.Ctx.WebProcesses)
+            if (Registry.Live(app.Key) is { } other) return other;
+        return null;
+    }
+
+    /// <summary>How many of the component's ports are listening, and how many it has (the web may have one per interface).</summary>
+    private (int Up, int Total) ListeningPorts(ProjectComponent c)
+    {
+        var ports = c == ProjectComponent.Web ? _s.Ctx.WebPorts.ToList() : new List<int> { _s.Ctx.Port(c) };
+        ports.RemoveAll(p => p <= 0);
+        return (ports.Count(Ports.IsListening), ports.Count);
     }
 
     // What a program prints when it stops to ask something: "(Y/n)", "[y/N]", "Proceed?", "Press any key", an inquirer-style "? question".
@@ -138,9 +160,10 @@ public sealed class ServiceManager
     {
         var port = _s.Ctx.Port(c);
         if (port <= 0) return "no tiene una url válida en la configuración";
-        if (Ports.IsListening(port)) return "OK";
+        var (up, total) = ListeningPorts(c);
+        if (up == total) return "OK";
         var key = KeyOf(c);
-        if (Registry.Live(key) is not null) return "";
+        if (AnyLive(c) is not null) return "";
         var code = ReadMark(key);
         return code is not null ? $"terminó con código {code} (revisa el log)" : "su proceso se cerró";
     }
@@ -184,16 +207,17 @@ public sealed class ServiceManager
     /// call fails, so the web is started with a copy of the file kept in stackdev's own folder (<c>--proxy-config</c>); the
     /// project's file is never touched, so nothing shows up in its git.
     /// </summary>
-    private string WithProxyOverride(string command)
+    private string WithProxyOverride(string command, string? folder = null)
     {
         if (!_s.Ctx.Has(ProjectComponent.Api) || command.Contains("--proxy-config", StringComparison.Ordinal)) return command;
         var apiPort = _s.Ctx.Port(ProjectComponent.Api);
-        var stale = WebProxy.Find(_s.Ctx.Folder(ProjectComponent.Web), apiPort);
+        var stale = WebProxy.Find(folder ?? _s.Ctx.Folder(ProjectComponent.Web), apiPort);
         if (stale.Count == 0) return command;
         var source = stale.OrderBy(x => x.File.Length).First();
         try
         {
-            var copy = WebProxy.WriteCopy(source.File, apiPort, Path.Combine(_s.State.Dir, "proxy", _s.Key));
+            var copy = WebProxy.WriteCopy(source.File, apiPort, folder is null ? Path.Combine(_s.State.Dir, "proxy", _s.Key)
+                : Path.Combine(_s.State.Dir, "proxy", _s.Key, Util.Paths.FolderName(folder)));   // one copy per interface
             _s.Ui.Write($"La web llamaba a la API en el puerto {source.Port} y corre en el {apiPort}: la inicio con un proxy temporal (tu {_s.Rel(source.File)} no se toca).", Level.Muted);
             return AppendArg(command, $"--proxy-config \"{copy}\"");
         }
@@ -217,7 +241,7 @@ public sealed class ServiceManager
         {
             case PortCheck.AlreadyRunning:
                 _s.Ui.Write($"La web ya está corriendo en {_s.Ctx.Url(ProjectComponent.Web)}.", Level.Warning);
-                return true;
+                return StartWebApps() && (!wait || _s.All.Wait(new[] { "web" }));
             case PortCheck.Cancel: return false;
         }
         if (!EnsureNodeModules()) return false;
@@ -225,7 +249,35 @@ public sealed class ServiceManager
         if (cmd is null) { _s.Ui.Write("Falta web.iniciar en la configuración.", Level.Error); return false; }
         _s.Ui.Write("Iniciando la web en segundo plano (su salida va al log)...", Level.Info);
         if (!StartHidden("web", _s.Ctx.Folder(ProjectComponent.Web), WithProxyOverride(cmd), null)) return false;
+        if (!StartWebApps()) return false;
         return !wait || _s.All.Wait(new[] { "web" });
+    }
+
+    /// <summary>
+    /// Starts the interfaces that have a command of their own (an admin panel in another folder), each hidden with its own log
+    /// (<c>web-1.log</c>...). One that already answers, or already has a live process, is left alone.
+    /// </summary>
+    private bool StartWebApps()
+    {
+        var ok = true;
+        foreach (var app in _s.Ctx.WebProcesses)
+        {
+            if (Registry.Live(app.Key) is not null) continue;
+            if (Ports.IsListening(ProjectContext.PortFromUrl(app.Url)))
+            {
+                _s.Ui.Write($"{app.Name} ya responde en {app.Url}.", Level.Warning);
+                continue;
+            }
+            if (!Directory.Exists(Path.Combine(app.Folder, "node_modules")) && !string.IsNullOrWhiteSpace(app.Install))
+            {
+                _s.Ui.Write($"Faltan las dependencias de {app.Name} (node_modules).", Level.Warning);
+                if (!_s.Ui.Confirm($"¿Instalarlas ahora con '{app.Install}'?", true)) { ok = false; continue; }
+                if (_s.Executor.Here(app.Install, app.Folder) != 0) { ok = false; continue; }
+            }
+            _s.Ui.Write($"Iniciando {app.Name} en segundo plano (log: {app.Key}.log)...", Level.Info);
+            if (!StartHidden(app.Key, app.Folder, WithProxyOverride(app.Start, app.Folder), null)) ok = false;
+        }
+        return ok;
     }
 
     private static readonly Regex DotnetRun = new(@"\bdotnet\s+run\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -352,19 +404,26 @@ public sealed class ServiceManager
         var key = KeyOf(c);
         var name = Session.Names[c];
         var was = StopProcess(key);
+        if (c == ProjectComponent.Web)
+            foreach (var app in _s.Ctx.WebProcesses)
+            {
+                was |= StopProcess(app.Key);
+                try { File.Delete(Mark(app.Key)); } catch (IOException) { }
+            }
         if (was) Thread.Sleep(800);
 
-        var port = _s.Ctx.Port(c);
-        foreach (var id in Ports.Pids(port))
-        {
-            string n = "?";
-            try { using var proc = Process.GetProcessById(id); n = proc.ProcessName; } catch (ArgumentException) { }
-            if (_s.Ui.Confirm($"El puerto {port} lo usa {n} (PID {id}). ¿Cerrarlo?", true))
+        var ports = c == ProjectComponent.Web ? _s.Ctx.WebPorts.ToList() : new List<int> { _s.Ctx.Port(c) };
+        foreach (var port in ports)
+            foreach (var id in Ports.Pids(port))
             {
-                ProcessRunner.KillTree(id);
-                was = true;
+                string n = "?";
+                try { using var proc = Process.GetProcessById(id); n = proc.ProcessName; } catch (ArgumentException) { }
+                if (_s.Ui.Confirm($"El puerto {port} lo usa {n} (PID {id}). ¿Cerrarlo?", true))
+                {
+                    ProcessRunner.KillTree(id);
+                    was = true;
+                }
             }
-        }
         try { File.Delete(Mark(key)); } catch (IOException) { }
         if (was) _s.Ui.Write($"{name} detenida.", Level.Ok);
         else if (!silent) _s.Ui.Write($"{name} no estaba corriendo.", Level.Muted);
@@ -400,9 +459,31 @@ public sealed class ServiceManager
         if (c == ProjectComponent.Api) StartApi(); else StartWeb();
     }
 
+    /// <summary>
+    /// Asks which interface of a web with several (admin, public site...) to open: one of them or all. Without a person to ask,
+    /// or with a single interface, nothing is asked and the main one is opened. Returns true if something was opened.
+    /// </summary>
+    public bool OfferOpenWeb()
+    {
+        var uis = _s.Ctx.WebUis;
+        if (uis.Count < 2 || !_s.Ui.Interactive) return false;
+        var options = uis.Select(u => $"{u.Name}    {u.Url}").Append("Abrir todas").Append("Ninguna por ahora").ToList();
+        var pick = _s.Ui.Choose("La web tiene varias interfaces.\n¿Cuál abro?", options, 0);
+        if (pick < 0 || pick >= uis.Count + 1) return false;
+        foreach (var ui in pick == uis.Count ? uis : new[] { uis[pick] }) _s.Executor.OpenBrowser(ui.Url);
+        return true;
+    }
+
     public void OpenInBrowser(ProjectComponent c)
     {
         if (!_s.AssertComp(c)) return;
+        if (c == ProjectComponent.Web && _s.Ctx.WebUis.Count > 1)
+        {
+            var (up, total) = ListeningPorts(c);
+            if (up < total) _s.Ui.Write($"Ojo: a la web le faltan interfaces por arrancar ({up} de {total}).", Level.Warning);
+            if (OfferOpenWeb()) return;
+            if (_s.Ui.Interactive) return;   // the user chose "none"
+        }
         var url = _s.Ctx.UrlToOpen(c);
         if (url is null) return;
         if (!Ports.IsListening(_s.Ctx.Port(c))) _s.Ui.Write($"Ojo: {Session.Names[c]} no está corriendo.", Level.Warning);

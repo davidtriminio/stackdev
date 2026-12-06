@@ -228,6 +228,13 @@ public sealed class ServerView : ScrollViewer
         var extra = new WrapPanel { Margin = new Thickness(0, 4, 0, 0), Visibility = _showMore ? Visibility.Visible : Visibility.Collapsed };
         extra.Children.Add(Button("Subir de todos modos", () => _ = DeployAgainAsync(sv, depl)));
         extra.Children.Add(Button("Variables (.env)", () => _ = EditVariablesAsync(sv, svc)));
+        extra.Children.Add(Button("Base de datos (scripts SQL)", () => _ = ApplySqlAsync(sv, svc)));
+        extra.Children.Add(Button("Importar datos de mi base local", () => _ = ImportDataAsync(sv, svc)));
+        // only when the project itself says it uses SQLite (the service must exist too: it is checked when the button is pressed)
+        if (!string.IsNullOrEmpty(depl.Project) && ProjectHints.UsesSqlite(Paths.Resolve(s.Root, depl.Project)))
+            extra.Children.Add(Button("Importar mi base SQLite y archivos", () => _ = ImportSqliteAsync(sv, depl)));
+        extra.Children.Add(Button("Cambiar dominio", () => _ = ChangeDomainAsync(sv, depl)));
+        extra.Children.Add(Button("Dar rol de administrador", () => _ = GrantAdminAsync(sv, svc)));
         extra.Children.Add(Button("Versiones anteriores", () => _ = VersionsAsync(sv, svc)));
         extra.Children.Add(Button("Actualizar estado", () => _ = QueryStatusAsync(force: true)));
         extra.Children.Add(Button("Detener", () => _ = ActionAsync(sv, svc, "stop", "detener")));
@@ -743,7 +750,7 @@ public sealed class ServerView : ScrollViewer
             var domain1 = domain;
             var dns = string.IsNullOrWhiteSpace(domain1) ? null : await Task.Run(() => ProvisionService.CheckDns(ServerService.CleanDomain(domain1) ?? domain1, sv.Host));
             var ports = await Task.Run(() => ProvisionService.CheckPorts(sv.Host));
-            var items = ServerReadiness.Evaluate(new(pre.Values, sv.Web, api?.RuntimeMajor, ServerService.CleanDomain(domain), dns, WantHttps: true, PortsProblem: ports));
+            var items = ServerReadiness.Evaluate(new(pre.Values, sv.Web, api?.RuntimeMajor, ServerService.CleanDomain(domain), dns, WantHttps: true, PortsProblem: ports, ServiceName: service1));
             var choice = DeployDialogs.Readiness(_owner, sv, items);
             if (choice == DeployDialogs.ReadinessChoice.Cancel) return;
             if (choice == DeployDialogs.ReadinessChoice.Continue) break;
@@ -772,10 +779,18 @@ public sealed class ServerView : ScrollViewer
         var port = int.TryParse(pre.Value("suggested_port"), out var p) ? p : 5000;
 
         // 2) the form
-        var req = DeployDialogs.ProvisionForm(_owner, sv, service, dll, domain, port, api?.RuntimeMajor, auto, database, apiLabel);
+        var svForForm = sv;
+        var req = DeployDialogs.ProvisionForm(_owner, sv, service, dll, domain, port, api?.RuntimeMajor, auto, database, apiLabel, pre.Values,
+            (name, dom) =>
+            {
+                // ask again for the name and domain typed in the form: the service may exist, or another site may already answer to the domain
+                var again = DeployService.Preflight(svForForm, name, domain: dom);
+                return again.Ok ? again.Values : null;
+            });
         if (req is null) return;
 
         // 3) create it
+        if (req.Overwrite) _log($"Reemplazo «{req.Service}»: se rehacen el servicio, el .env y el sitio web (con copia del anterior). La base de datos y los uploads no se tocan; se generan claves nuevas.", Level.Warning);
         _log($"Creando {req.Service} en {sv.Name}…", Level.Info);
         var result = OperationWindow.Run(_owner, $"Crear {req.Service} en {sv.Name}", canCancel: false,
             (win, report, ct) => ProvisionService.Provision(req, report, ct),
@@ -843,6 +858,121 @@ public sealed class ServerView : ScrollViewer
         }
     }
 
+    // ------------------------------------------------------------ SQLite data and the domain
+
+    /// <summary>
+    /// Takes the local SQLite database and the uploaded files to the server: a private copy with the local addresses rewritten, the plan and the
+    /// warnings (confirmed by typing the service name), then upload, backup, replacement and check, with the way back done by the server script.
+    /// </summary>
+    private async Task ImportSqliteAsync(Server sv, DeploymentConfig depl)
+    {
+        var s = _session();
+        var service = depl.Service ?? "";
+        if (s is null || service.Length == 0) return;
+        if (!IsTrusted(sv) && (await TestAsync(sv) is null || !IsTrusted(sv))) return;
+
+        var setup = SqliteImportService.Inspect(s.Ctx, depl);
+        if (setup.Problem is not null) { _log("✘ " + setup.Problem, Level.Error); Dialogs.Info(_owner, setup.Problem); return; }
+        var source = SqliteDialogs.PickDatabase(_owner, setup.Databases);
+        if (source is null) return;
+
+        // it replaces the database of an API that is already there
+        _log($"Revisando {sv.Name}…", Level.Info);
+        var pre = await Task.Run(() => DeployService.Preflight(sv, service));
+        if (!pre.Ok)
+        {
+            var why = pre.LaunchError ?? pre.FailMessage ?? "No se pudo consultar el servidor.";
+            _log("✘ " + why, Level.Error);
+            Dialogs.Info(_owner, "No pude revisar el servidor:\n" + why);
+            return;
+        }
+        if (pre.Value("service_exists") != "yes")
+        {
+            Dialogs.Info(_owner, $"La API «{service}» todavía no existe en «{sv.Name}». Créala primero con «Crear API nueva» y sube su código; después importa la base.");
+            return;
+        }
+
+        _log("Haciendo una copia temporal de tu base (la original no se toca)…", Level.Info);
+        SqliteAnalysis analysis;
+        try { analysis = await Task.Run(() => SqliteImport.Analyze(source.Path, setup.Rewriter!)); }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+        {
+            _log("✘ No pude leer la base: " + ex.Message, Level.Error);
+            Dialogs.Info(_owner, "No pude leer la base local:\n" + ex.Message);
+            return;
+        }
+
+        // the private copy holds data and password hashes: it is deleted whatever happens from here on
+        using (analysis)
+        {
+            var lines = SqliteImportService.Summary(source, analysis, setup.Uploads, service, sv.Name, depl.Domain ?? "");
+            if (!SqliteDialogs.Confirm(_owner, lines, service)) { _log("Importación cancelada; la copia temporal se borró.", Level.Info); return; }
+
+            var outcome = OperationWindow.Run(_owner, $"Importar base y archivos a {service}", canCancel: false,
+                (win, report, ct) => SqliteImportService.Run(sv, service, depl.Dll ?? "", analysis, setup.Uploads, report, ct),
+                r => (r.Ok, r.Message));
+            if (outcome is null) return;
+            _log(outcome.Ok ? "Base y archivos importados." : outcome.Message, outcome.Ok ? Level.Ok : Level.Error);
+            SqliteDialogs.Result(_owner, outcome);
+        }
+        _state = null;
+        await QueryStatusAsync(force: true);
+    }
+
+    /// <summary>Moves an API that is already running to another domain: its web server site and certificate are redone, and the project remembers it.</summary>
+    private async Task ChangeDomainAsync(Server sv, DeploymentConfig depl)
+    {
+        var service = depl.Service ?? "";
+        if (service.Length == 0) return;
+        if (!IsTrusted(sv) && (await TestAsync(sv) is null || !IsTrusted(sv))) return;
+
+        var typed = Dialogs.Ask(_owner,
+            $"Dominio nuevo para «{service}» (ahora: {(string.IsNullOrWhiteSpace(depl.Domain) ? "ninguno" : depl.Domain)}).\n\nEscribe solo el dominio, sin https://. Su registro A debe apuntar a {sv.Host} (sin proxy si usas Cloudflare).",
+            depl.Domain);
+        if (typed is null) return;
+        var domain = ServerService.CleanDomain(typed);
+        if (domain is null || !Sh.Domain.IsMatch(domain)) { Dialogs.Info(_owner, "El dominio no es válido (por ejemplo: mi-api.midominio.com)."); return; }
+        if (string.Equals(domain, depl.Domain, StringComparison.OrdinalIgnoreCase)) { Dialogs.Info(_owner, "Ese ya es el dominio de este proyecto."); return; }
+
+        _log($"Revisando {sv.Name} y {domain}…", Level.Info);
+        var pre = await Task.Run(() => DeployService.Preflight(sv, service, domain: domain));
+        if (!pre.Ok)
+        {
+            var why = pre.LaunchError ?? pre.FailMessage ?? "No se pudo consultar el servidor.";
+            _log("✘ " + why, Level.Error);
+            Dialogs.Info(_owner, "No pude revisar el servidor:\n" + why);
+            return;
+        }
+        if (pre.Value("service_exists") != "yes") { Dialogs.Info(_owner, $"La API «{service}» no existe en «{sv.Name}». Créala primero con «Crear API nueva»."); return; }
+        if (ReplaceGuard.SiteConflict(pre.Values) is { } other) { Dialogs.Info(_owner, ReplaceGuard.ConflictMessage(domain, other)); return; }
+
+        var dns = await Task.Run(() => ProvisionService.CheckDns(domain, sv.Host));
+        var ports = await Task.Run(() => ProvisionService.CheckPorts(sv.Host));
+        var old = pre.Value("domain") is { Length: > 0 } onServer ? onServer : depl.Domain;
+        var question =
+            $"Vas a cambiar el dominio de «{service}»:\n\n    {(string.IsNullOrWhiteSpace(old) ? "—" : old)}   →   {domain}\n\n" +
+            $"· Se rehace el sitio de {sv.WebName} para el dominio nuevo (con copia del anterior) y se pide un certificado HTTPS nuevo.\n" +
+            "· El dominio anterior deja de funcionar.\n" +
+            "· La API, su base de datos, sus archivos y su .env no se tocan.\n" +
+            "· Lo que se guardó con el dominio anterior (por ejemplo, direcciones de imágenes en la base) sigue diciendo el anterior. Si tu web llama a la API por dominio, cámbialo allí y el origen CORS en «Variables».\n" +
+            (dns is null ? "" : $"\n⚠ {dns}") + (ports is null ? "" : $"\n⚠ {ports}") + "\n\n¿Cambio el dominio?";
+        if (!Dialogs.Confirm(_owner, question, false)) return;
+
+        var done = OperationWindow.Run(_owner, $"Cambiar el dominio de {service}", canCancel: false,
+            (win, report, ct) => ProvisionService.RepairSite(sv, service, domain, sv.Web, report, ct),
+            r => (r.Ok && !r.HttpsPending, r.Message));
+        if (done is null) return;
+        _log(done.Message, done.Ok ? (done.HttpsPending ? Level.Warning : Level.Ok) : Level.Error);
+        if (!done.Ok) return;
+
+        depl.Domain = domain;
+        _saveDeployment(depl);
+        Update();
+        _log($"Guardé el dominio nuevo: https://{domain}", Level.Ok);
+        if (done.HttpsPending)
+            _log("El certificado HTTPS quedó pendiente. Cuando el DNS apunte al servidor, repáralo desde «Direcciones y pruebas».", Level.Warning);
+    }
+
     // ------------------------------------------------------------ variables and versions
 
     private async Task EditVariablesAsync(Server sv, string service)
@@ -864,6 +994,175 @@ public sealed class ServerView : ScrollViewer
         if (result is null) return;
         _log(Describe(result), result.Ok ? Level.Ok : Level.Error);
         await QueryStatusAsync(force: true);
+    }
+
+    /// <summary>A folder named «sql» inside the project (not in dependencies), to start the folder picker there.</summary>
+    private static string? GuessSqlFolder(string root)
+    {
+        try
+        {
+            var skip = new[] { "node_modules", ".git", "bin", "obj", ".angular", ".dart_tool" };
+            var found = new List<string>();
+            void Walk(string dir, int depth)
+            {
+                foreach (var d in Directory.GetDirectories(dir))
+                {
+                    var n = Path.GetFileName(d);
+                    if (skip.Contains(n, StringComparer.OrdinalIgnoreCase)) continue;
+                    if (n.Equals("sql", StringComparison.OrdinalIgnoreCase) && SqlService.Scripts(d).Count > 0) found.Add(d);
+                    else if (depth < 5) Walk(d, depth + 1);
+                }
+            }
+            Walk(root, 0);
+            return found.OrderBy(f => f.Length).FirstOrDefault();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private async Task ApplySqlAsync(Server sv, string service)
+    {
+        var s = _session();
+        _log($"Leyendo las variables de {service} para saber cuál es su base de datos…", Level.Info);
+        var read = await Task.Run(() => EnvService.Read(sv, service));
+        if (!read.Ok || read.File is null)
+        {
+            _log("✘ " + read.Message, Level.Error);
+            Dialogs.Confirm(_owner, read.Message, true);
+            return;
+        }
+        var db = SqlService.Target(read.File, service);
+
+        var dlg = new Microsoft.Win32.OpenFolderDialog { Title = "Carpeta con los scripts .sql (se aplican por orden de nombre)" };
+        if (s is not null)
+        {
+            var guess = GuessSqlFolder(s.Root);
+            dlg.InitialDirectory = guess ?? s.Root;
+        }
+        if (dlg.ShowDialog(_owner) != true) return;
+        var folder = dlg.FolderName;
+        var files = SqlService.Scripts(folder);
+        if (files.Count == 0) { Dialogs.Confirm(_owner, "Esa carpeta no tiene archivos .sql.", true); return; }
+
+        var origin = db.FromEnv ? "tomada de las variables del servidor" : "la que crea «Crear API nueva»; no la encontré en las variables";
+        var list = string.Join("\n", files.Take(12).Select(f => "  · " + Path.GetFileName(f))) + (files.Count > 12 ? $"\n  … y {files.Count - 12} más" : "");
+        var answer = Dialogs.Ask(_owner,
+            $"Se aplicarán {files.Count} script(s) en el servidor «{sv.Name}», en este orden:\n{list}\n\nBase de datos y usuario ({origin}). Puedes cambiarlos con el formato base/usuario:",
+            $"{db.Database}/{db.User}");
+        if (answer is null) return;
+        var parts = answer.Split('/', StringSplitOptions.TrimEntries);
+        if (parts.Length != 2 || !SqlService.IsValidName(parts[0]) || !SqlService.IsValidName(parts[1]))
+        {
+            Dialogs.Confirm(_owner, "Escríbelo como base/usuario, con minúsculas, números y guion bajo. Ejemplo: mi_api/mi_api_app", true);
+            return;
+        }
+        var target = new DbTarget(parts[0], parts[1], db.FromEnv);
+
+        var result = OperationWindow.Run(_owner, $"Aplicar scripts SQL en {target.Database}", canCancel: true,
+            (win, report, ct) => SqlService.Apply(sv, folder, target, report, ct),
+            r => (r.Ok, r.Message));
+        if (result is null) return;
+        _log(result.Message, result.Ok ? Level.Ok : Level.Error);
+        if (result.Ok) _log("Si la API ya estaba en marcha, reiníciala para que use las tablas nuevas.", Level.Info);
+    }
+
+    /// <summary>The database and user the API uses on the server, read from its variables. Null (already reported) when they cannot be read.</summary>
+    private async Task<DbTarget?> ServerDbAsync(Server sv, string service)
+    {
+        var read = await Task.Run(() => EnvService.Read(sv, service));
+        if (!read.Ok || read.File is null)
+        {
+            _log("✘ " + read.Message, Level.Error);
+            Dialogs.Confirm(_owner, read.Message, true);
+            return null;
+        }
+        return SqlService.Target(read.File, service);
+    }
+
+    private static readonly string[] UserTables =
+        { "identity.users", "identity.user_roles", "customers.customers", "customers.addresses", "customers.wishlist_items" };
+
+    private async Task ImportDataAsync(Server sv, string service)
+    {
+        var s = _session();
+        if (s is null || !s.Ctx.Has(ProjectComponent.Postgres))
+        {
+            Dialogs.Info(_owner, "Este proyecto no tiene una base de datos local configurada (Postgres en Docker), así que no hay de dónde copiar.");
+            return;
+        }
+        _log("Leyendo las tablas de tu base local…", Level.Info);
+        string listError = "";
+        var tables = await Task.Run(() => s.Postgres.ListTables(out listError));
+        if (tables is null || tables.Count == 0)
+        {
+            var why = tables is null ? listError : "La base local no tiene tablas.";
+            _log("✘ " + why, Level.Error);
+            Dialogs.Info(_owner, "No pude leer tu base local.\n\n" + why);
+            return;
+        }
+        var picked = DeployDialogs.PickTables(_owner, tables, UserTables.Where(tables.Contains).ToHashSet());
+        if (picked is null) return;
+
+        var db = await ServerDbAsync(sv, service);
+        if (db is null) return;
+
+        _log("Contando las filas de las tablas elegidas…", Level.Info);
+        var counts = await Task.Run(() => picked.Select(t => (t, n: s.Postgres.CountRows(t))).ToList());
+        var summary = string.Join("\n", counts.Select(c => $"  · {c.t}  —  {(c.n is long n ? n + " filas" : "?")}"));
+        var origin = db.FromEnv ? "tomada de las variables del servidor" : "la que crea «Crear API nueva»";
+        var typed = Dialogs.Ask(_owner,
+            $"Vas a COPIAR estos datos de tu base local al servidor «{sv.Name}», a la base «{db.Database}» ({origin}):\n\n{summary}\n\n" +
+            "· Incluye correos, direcciones y los hashes de las contraseñas de los usuarios.\n" +
+            "· Las filas que ya existan en el servidor no se tocan.\n" +
+            "· El archivo temporal se borra al terminar (aquí y en el servidor).\n\n" +
+            $"Para confirmar, escribe el nombre del servicio ({service}):", "");
+        if (!string.Equals(typed?.Trim(), service, StringComparison.Ordinal)) { if (typed is not null) _log("Cancelado: el nombre no coincide.", Level.Warning); return; }
+
+        var result = OperationWindow.Run(_owner, $"Copiar datos a {db.Database}", canCancel: true,
+            (win, report, ct) =>
+            {
+                var dir = Path.Combine(Path.GetTempPath(), "stackdev-data-" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(dir);
+                try
+                {
+                    report(new ProgressEvent("Local", "Exportando las tablas de tu base local…", Level.Info, 3));
+                    var file = Path.Combine(dir, "datos-importados.sql");
+                    if (s.Postgres.ExportData(picked, file) is { } exportError) return new DeployResult(DeployOutcome.Failed, exportError);
+                    return SqlService.ApplyFiles(sv, new[] { file }, db, report, ct);
+                }
+                finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+            },
+            r => (r.Ok, r.Message));
+        if (result is null) return;
+        _log(result.Message, result.Ok ? Level.Ok : Level.Error);
+    }
+
+    private async Task GrantAdminAsync(Server sv, string service)
+    {
+        var email = Dialogs.Ask(_owner, "Correo del usuario que será administrador (debe estar registrado en la tienda del servidor):", "")?.Trim();
+        if (string.IsNullOrEmpty(email)) return;
+        var sql = SqlService.GrantAdminSql(email);
+        if (sql is null) { Dialogs.Info(_owner, "Ese correo no tiene un formato válido."); return; }
+
+        var db = await ServerDbAsync(sv, service);
+        if (db is null) return;
+        if (!Dialogs.Confirm(_owner, $"¿Dar el rol de administrador a «{email}» en «{sv.Name}» (base «{db.Database}»)?\n\nPodrá gestionar la tienda. Si ya lo tiene, no cambia nada.", false)) return;
+
+        var result = OperationWindow.Run(_owner, $"Rol de administrador para {email}", canCancel: false,
+            (win, report, ct) =>
+            {
+                var dir = Path.Combine(Path.GetTempPath(), "stackdev-admin-" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(dir);
+                try
+                {
+                    var file = Path.Combine(dir, "dar-rol-administrador.sql");
+                    File.WriteAllText(file, sql, new System.Text.UTF8Encoding(false));
+                    return SqlService.ApplyFiles(sv, new[] { file }, db, report, ct);
+                }
+                finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+            },
+            r => (r.Ok, r.Ok ? $"«{email}» ahora es administrador." : r.Message));
+        if (result is null) return;
+        _log(result.Ok ? $"✔ «{email}» ahora es administrador." : result.Message, result.Ok ? Level.Ok : Level.Error);
     }
 
     private async Task VersionsAsync(Server sv, string service)

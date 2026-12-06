@@ -30,6 +30,28 @@ public static class ProfileDetector
         return null;
     }
 
+    /// <summary>
+    /// Every folder that some profile of <paramref name="role"/> recognises (the first profile in catalog order wins per folder),
+    /// closest to the root first. A project with an admin panel and a public site yields one hit for each.
+    /// </summary>
+    public static List<ProfileHit> FindAll(IReadOnlyList<string> files, ProfileCatalog catalog, string role)
+    {
+        var hits = new List<ProfileHit>();
+        foreach (var profile in catalog.Profiles.Where(p => p.Role == role))
+        {
+            var matching = files
+                .Where(f => profile.Match.Files.Contains(Path.GetFileName(f), StringComparer.OrdinalIgnoreCase))
+                .Where(f => Matches(profile.Match, f))
+                .OrderBy(f => f.Length).ThenBy(f => f, StringComparer.Ordinal);
+            foreach (var file in matching)
+            {
+                var dir = Path.GetDirectoryName(file)!;
+                if (!hits.Any(h => string.Equals(h.Folder, dir, StringComparison.OrdinalIgnoreCase))) hits.Add(new(profile, dir));
+            }
+        }
+        return hits;
+    }
+
     private static bool Matches(ProfileMatch m, string file)
     {
         var text = FileTree.Read(file);

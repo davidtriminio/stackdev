@@ -47,6 +47,7 @@ valid_dir()    { [[ "$1" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "$1" != *..* ]]; }
 inside_run_dir() { case "$1" in "$RUN_DIR"/*) [[ "$1" != *..* ]] ;; *) return 1 ;; esac; }
 
 SVC="" DLL="" RUN_DIR="" BUNDLE="" SHA="" KEEP=5 WAIT=30 RUNTIME="" TO="last"
+DB_NAME="" DB_USER="" SQL_BUNDLE="" DB_FILE="" UPLOADS_BUNDLE="" UPLOADS_SHA=""
 DOMAIN="" PORT="" WEB="apache" EMAIL="" HTTPS="no" FORCE="no" ENV_FILE_IN="" RESTART="no" DB="" INSTALL="" PW_FILE="" CONTENT=""
 
 CMD="${1:-}"; shift || true
@@ -72,6 +73,12 @@ while [ $# -gt 0 ]; do
         --content)  CONTENT="${2:-}"; shift 2 ;;
         --restart)  RESTART="yes"; shift ;;
         --db)       DB="${2:-}"; shift 2 ;;
+        --db-name)  DB_NAME="${2:-}"; shift 2 ;;
+        --db-user)  DB_USER="${2:-}"; shift 2 ;;
+        --sql-bundle) SQL_BUNDLE="${2:-}"; shift 2 ;;
+        --db-file)  DB_FILE="${2:-}"; shift 2 ;;
+        --uploads-bundle) UPLOADS_BUNDLE="${2:-}"; shift 2 ;;
+        --uploads-sha256) UPLOADS_SHA="${2:-}"; shift 2 ;;
         --install)  INSTALL="${2:-}"; shift 2 ;;
         *) fail 10 "Unknown argument: $1" ;;
     esac
@@ -85,6 +92,12 @@ done
 valid_num "$KEEP" || fail 10 "Invalid --keep"
 valid_num "$WAIT" || fail 10 "Invalid --wait"
 [ -z "$RUNTIME" ] || valid_num "$RUNTIME" || fail 10 "Invalid --runtime"
+[ -z "$DB_NAME" ] || [[ "$DB_NAME" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || fail 10 "Invalid database name"
+[ -z "$DB_USER" ] || [[ "$DB_USER" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || fail 10 "Invalid database user"
+[ -z "$SQL_BUNDLE" ] || valid_dir "$SQL_BUNDLE" || fail 10 "Invalid package path"
+[ -z "$DB_FILE" ] || valid_dir "$DB_FILE" || fail 10 "Invalid package path"
+[ -z "$UPLOADS_BUNDLE" ] || valid_dir "$UPLOADS_BUNDLE" || fail 10 "Invalid package path"
+[ -z "$UPLOADS_SHA" ] || valid_sha "$UPLOADS_SHA" || fail 10 "Invalid checksum"
 [ -z "$DOMAIN" ] || valid_domain "$DOMAIN" || fail 10 "Invalid domain"
 [ -z "$PORT" ] || valid_port "$PORT" || fail 10 "Invalid port"
 [ -z "$EMAIL" ] || valid_email "$EMAIL" || fail 10 "Invalid email"
@@ -313,10 +326,15 @@ cmd_preflight() {
     kv os "$( (. "$ROOT/etc/os-release" 2>/dev/null && echo "${PRETTY_NAME:-unknown}") || echo unknown)"
     kv service_exists "$(service_exists "$SVC" && echo yes || echo no)"
     kv app_dir "$([ -d "$APP_DIR" ] && echo yes || echo no)"
-    kv active "$(timeout 15 systemctl is-active "$SVC" 2>/dev/null || echo unknown)"
+    local state; state="$(timeout 15 systemctl is-active "$SVC" 2>/dev/null || true)"
+    kv active "${state:-unknown}"
     kv env_file "$([ -f "$ENV_FILE" ] && echo yes || echo no)"
     kv port "$(env_port)"
     kv domain "$(site_domain "$SVC")"
+    if [ -n "$DOMAIN" ]; then
+        local other; other="$(other_site_for_domain)"
+        kv domain_conflict "${other#"$ROOT"}"
+    fi
     kv deployed_content "$(head -n1 "$BACKUP_DIR/current.content" 2>/dev/null || true)"
     kv postgres "$(command -v psql >/dev/null 2>&1 && echo yes || echo no)"
     kv rsync "$(command -v rsync >/dev/null 2>&1 && echo yes || echo no)"
@@ -444,6 +462,47 @@ cmd_db_create() {
     fi
     pg -c "REVOKE ALL ON DATABASE $name FROM PUBLIC" >/dev/null 2>&1 || true
     kv db_name "$name"; kv db_user "$user"; kv db_host 127.0.0.1; kv db_port 5432
+    echo "##DONE"
+}
+
+# ---------------------------------------------------------------- sql-apply: run the .sql files of a package, in name order, as the API's own database user
+cmd_sql_apply() {
+    STEP_TOTAL=3
+    [ -n "$RUN_DIR" ] && [ -n "$SQL_BUNDLE" ] && [ -n "$DB_NAME" ] && [ -n "$DB_USER" ] || fail 10 "Missing arguments"
+    inside_run_dir "$SQL_BUNDLE" || fail 10 "File outside the run directory"
+    [ -f "$SQL_BUNDLE" ] || fail 12 "The uploaded file is not there"
+    command -v psql >/dev/null 2>&1 || fail 31 "PostgreSQL is not installed on this server"
+
+    step "Checking the package"
+    local names n=0 f
+    names="$(tar -tzf "$SQL_BUNDLE" 2>/dev/null)" || fail 40 "The package is not valid"
+    [ -n "$names" ] || fail 40 "The package has no files"
+    while IFS= read -r f; do
+        [[ "$f" =~ ^[A-Za-z0-9._-]+\.sql$ ]] || fail 40 "Not a plain .sql file: $f"
+        n=$((n + 1))
+    done <<< "$names"
+    local dir="$RUN_DIR/sql"
+    rm -rf "$dir"; mkdir -p "$dir"
+    tar -xzf "$SQL_BUNDLE" --no-same-owner -C "$dir" || fail 40 "Could not unpack the package"
+
+    step "Checking the database"
+    systemctl is-active --quiet postgresql 2>/dev/null || systemctl start postgresql >/dev/null 2>&1 || true
+    [ "$(pg -c "SELECT 1 FROM pg_database WHERE datname='$DB_NAME'" 2>/dev/null || true)" = 1 ] || fail 30 "The database $DB_NAME does not exist"
+    [ "$(pg -c "SELECT 1 FROM pg_roles WHERE rolname='$DB_USER'" 2>/dev/null || true)" = 1 ] || fail 30 "The database user $DB_USER does not exist"
+
+    step "Running $n script(s) in $DB_NAME"
+    local out done_n=0
+    for f in $(printf '%s\n' "$names" | LC_ALL=C sort); do
+        info "Applying $f"
+        # the file is read by this shell, not by postgres: the run folder is private to the SSH user
+        if ! out="$(runuser -u postgres -- env PGOPTIONS="-c role=$DB_USER" psql -d "$DB_NAME" -v ON_ERROR_STOP=1 -q < "$dir/$f" 2>&1)"; then
+            printf '%s\n' "$out" | tail -n 8
+            fail 41 "The script $f failed; the ones before it were applied"
+        fi
+        done_n=$((done_n + 1))
+    done
+    rm -rf "$dir"
+    kv applied "$done_n"
     echo "##DONE"
 }
 
@@ -590,7 +649,8 @@ cmd_deploy() {
     rm -rf "$RUN_DIR/new"
     if [ -n "$CONTENT" ]; then echo "$CONTENT" > "$BACKUP_DIR/current.content" 2>/dev/null || true; else rm -f "$BACKUP_DIR/current.content"; fi
     kv backup "$ts"
-    kv active "$(timeout 15 systemctl is-active "$SVC" 2>/dev/null || echo unknown)"
+    local state; state="$(timeout 15 systemctl is-active "$SVC" 2>/dev/null || true)"
+    kv active "${state:-unknown}"
     echo "##DONE"
 }
 
@@ -695,6 +755,22 @@ apache_vhost_path() {
     if [ -d "$ROOT/etc/apache2/sites-available" ]; then echo "$ROOT/etc/apache2/sites-available/$SVC.conf"; else echo "$ROOT/etc/httpd/conf.d/$SVC.conf"; fi
 }
 
+# The web server site, other than the ones this service owns, that already answers to $DOMAIN (nothing when there is none).
+# Writing the site of $SVC as well would leave two sites for one name, so the caller refuses instead.
+other_site_for_domain() {
+    [ -n "$DOMAIN" ] || return 0
+    local re="${DOMAIN//./\\.}" f
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        case "$(basename "$f")" in "$SVC.conf"|"$SVC"|"$SVC-le-ssl.conf"|*.bak) continue ;; esac
+        echo "$f"
+        return 0
+    done < <(grep -rlsE "^[[:space:]]*(server_name|ServerName|ServerAlias)[[:space:]]+([^#;]*[[:space:]])?$re([[:space:];]|\$)" \
+        "$ROOT/etc/apache2/sites-available" "$ROOT/etc/apache2/sites-enabled" "$ROOT/etc/httpd/conf.d" \
+        "$ROOT/etc/nginx/conf.d" "$ROOT/etc/nginx/sites-available" "$ROOT/etc/nginx/sites-enabled" 2>/dev/null)
+    return 0
+}
+
 # Tests the web server configuration. When it is rejected: shows why (last lines of the test), puts the previous site back
 # (or disables the new one) so the web server keeps working, and returns 1.
 config_test() {
@@ -786,6 +862,19 @@ cmd_provision() {
     fi
     [ -z "$(dotnet_bin)" ] && warn "dotnet was not found on the server"
     if [ -f "$vhost" ] && [ "$FORCE" != "yes" ]; then fail 11 "$vhost already exists (another site?)"; fi
+    local other; other="$(other_site_for_domain)"
+    local other_rel="${other#"$ROOT"}"
+    [ -z "$other" ] || fail 11 "The domain $DOMAIN is already served by $other_rel; remove that site or use another domain"
+
+    # Replacing: the old service must not run while its unit, settings and site are rewritten (it may be active, stopped or live elsewhere).
+    if service_exists "$SVC"; then
+        mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUPS" "$BACKUP_DIR" 2>/dev/null || true
+        if [ -f "$unit" ]; then cp -p "$unit" "$BACKUP_DIR/unit-$(date +%Y%m%d-%H%M%S)" || true; fi
+        systemctl stop "$SVC" >/dev/null 2>&1 || fail 30 "Could not stop the service; nothing was changed"
+        info "The previous service was stopped; it starts with the next deployment"
+        local unit_rel="${unit#"$ROOT"}"
+        if [ -d "$unit.d" ]; then warn "The service has override files in $unit_rel.d that still apply"; fi
+    fi
 
     step "Creating the service user and folders"
     if ! id "$SVC" >/dev/null 2>&1; then useradd --system --no-create-home --shell /sbin/nologin "$SVC" || fail 30 "Could not create the user $SVC"; fi
@@ -882,8 +971,17 @@ cmd_site() {
     [ -n "$PORT" ] || fail 11 "The port of the API is not known (ASPNETCORE_URLS is not in its settings)."
     if [ "$WEB" = "apache" ] && ! command -v httpd >/dev/null 2>&1 && ! command -v apache2 >/dev/null 2>&1; then fail 11 "Apache is not installed"; fi
     if [ "$WEB" = "nginx" ] && ! command -v nginx >/dev/null 2>&1; then fail 11 "Nginx is not installed"; fi
+    # Another site file with the same domain would give two sites for one name
+    local other; other="$(other_site_for_domain)"
+    local other_rel="${other#"$ROOT"}"
+    [ -z "$other" ] || fail 11 "The domain $DOMAIN is already served by $other_rel; remove that site or use another domain"
+    local old; old="$(site_domain "$SVC")"
     step "Configuring the web server ($WEB)"
     write_site
+    if [ -n "$old" ] && [ "$old" != "$DOMAIN" ]; then
+        info "The domain changes from $old to $DOMAIN"
+        retire_ssl_site
+    fi
     step "HTTPS certificate"
     if [ "$HTTPS" != "yes" ]; then info "HTTPS skipped"; elif issue_certificate; then kv https ok; else kv https pending; fi
     step "Done"
@@ -891,7 +989,197 @@ cmd_site() {
     echo "##DONE"
 }
 
+# The HTTPS copy of the old site (certbot's name-le-ssl.conf) still answers for the old domain: keep it aside so the domain really changes.
+retire_ssl_site() {
+    local f moved=0
+    for f in "$ROOT/etc/apache2/sites-available/$SVC-le-ssl.conf" "$ROOT/etc/httpd/conf.d/$SVC-le-ssl.conf"; do
+        [ -f "$f" ] || continue
+        if command -v a2dissite >/dev/null 2>&1; then a2dissite "$SVC-le-ssl" >/dev/null 2>&1 || true; fi
+        mv -f "$f" "$f.stackdev-$(date +%Y%m%d-%H%M%S).bak" && moved=1
+    done
+    if [ "$moved" = 1 ]; then
+        info "The HTTPS site of the old domain was kept aside"
+        systemctl reload httpd >/dev/null 2>&1 || systemctl reload apache2 >/dev/null 2>&1 || warn "Could not reload Apache"
+    fi
+}
+
+# ---------------------------------------------------------------- sqlite-import: replace the SQLite database of an API and add its uploads
+# The value of KEY in the service's settings file, without quotes (nothing when it is not there).
+env_value() {
+    [ -r "$ENV_FILE" ] || return 0
+    grep -E "^$1=" "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- | sed -E 's/^"(.*)"$/\1/' || true
+}
+
+# The SQLite file the service uses (path as the service sees it): only files inside its own data folder are accepted.
+sqlite_path() {
+    local v
+    v="$(grep -E '^ConnectionStrings__[A-Za-z0-9_]*=.*[Dd]ata [Ss]ource' "$ENV_FILE" 2>/dev/null | head -n1 | cut -d= -f2- | sed -nE 's/.*[Dd]ata [Ss]ource[[:space:]]*=[[:space:]]*([^;"]+).*/\1/p' || true)"
+    case "$v" in /var/lib/"$SVC"/*) [[ "$v" != *..* ]] && echo "$v" ;; esac
+    return 0
+}
+
+# The folder of uploads (Storage__UploadsPath), inside the service's data folder.
+uploads_path() {
+    local v; v="$(env_value Storage__UploadsPath)"
+    [ -n "$v" ] || v="/var/lib/$SVC/uploads"
+    case "$v" in /var/lib/"$SVC"/*) [[ "$v" != *..* ]] && echo "$v" ;; esac
+    return 0
+}
+
+# Puts the database saved in $1 back (or removes the new one when there was none), takes out the uploads added now and starts the service.
+db_rollback() {
+    local bak="$1" real="$2" owner="$3"
+    systemctl stop "$SVC" >/dev/null 2>&1 || true
+    rm -f "$real" "$real-wal" "$real-shm"
+    if [ -f "$bak/db" ]; then
+        cp -p "$bak/db" "$real" || return 1
+        if [ -f "$bak/db-wal" ]; then cp -p "$bak/db-wal" "$real-wal" || return 1; fi
+        if [ -f "$bak/db-shm" ]; then cp -p "$bak/db-shm" "$real-shm" || return 1; fi
+        chown "$owner" "$real" "$real-wal" "$real-shm" 2>/dev/null || true
+    fi
+    if [ -s "$CREATED" ]; then xargs -0 -r rm -f -- < "$CREATED" || true; fi
+    systemctl start "$SVC" || return 1
+    wait_healthy "$SVC" "$WAIT"
+}
+
+cmd_sqlite_import() {
+    STEP_TOTAL=7
+    [ -n "$SVC" ] && [ -n "$RUN_DIR" ] && [ -n "$DB_FILE" ] && [ -n "$SHA" ] || fail 10 "Missing arguments"
+    inside_run_dir "$DB_FILE" || fail 10 "File outside the run directory"
+    if [ -n "$UPLOADS_BUNDLE" ]; then inside_run_dir "$UPLOADS_BUNDLE" || fail 10 "File outside the run directory"; fi
+    CREATED="$RUN_DIR/created.list"; : > "$CREATED"
+    # the copy of the database holds data and password hashes: it never stays on the server
+    trap 'shred -u "$DB_FILE" 2>/dev/null || rm -f "$DB_FILE"; rm -rf "$RUN_DIR/uploads-new"' EXIT
+
+    step "Checking the upload and the server"
+    [ -f "$DB_FILE" ] || fail 12 "The uploaded file is not there"
+    if ! echo "$SHA  $DB_FILE" | sha256sum -c --status 2>/dev/null; then fail 12 "The upload is corrupt (checksum does not match). Nothing was changed."; fi
+    info "Checksum OK"
+    [ "$(head -c 15 "$DB_FILE" 2>/dev/null)" = "SQLite format 3" ] || fail 12 "The uploaded file is not a SQLite database"
+    if [ -n "$UPLOADS_BUNDLE" ]; then
+        [ -f "$UPLOADS_BUNDLE" ] || fail 12 "The uploaded file is not there"
+        [ -n "$UPLOADS_SHA" ] || fail 10 "Missing arguments"
+        if ! echo "$UPLOADS_SHA  $UPLOADS_BUNDLE" | sha256sum -c --status 2>/dev/null; then fail 12 "The upload is corrupt (checksum does not match). Nothing was changed."; fi
+        local names f
+        names="$(tar -tzf "$UPLOADS_BUNDLE" 2>/dev/null)" || fail 12 "The package is not valid"
+        while IFS= read -r f; do
+            case "$f" in /*|..|../*|*/..|*/../*) fail 12 "The uploaded files have an unsafe path: $f" ;; esac
+        done <<< "$names"
+    fi
+    service_exists "$SVC" || fail 11 "The service '$SVC' does not exist on this server. Provision it first."
+    [ -f "$ENV_FILE" ] || fail 11 "$ENV_FILE does not exist"
+    local db_env up_env db_real up_real owner need have
+    db_env="$(sqlite_path)"
+    [ -n "$db_env" ] || fail 11 "The database of the API is not a SQLite file in its data folder"
+    up_env="$(uploads_path)"
+    [ -n "$up_env" ] || fail 11 "The uploads folder of the API is not inside its data folder"
+    db_real="$ROOT$db_env"; up_real="$ROOT$up_env"
+    owner="$(service_user "$SVC")"
+    need=$(( $(size_kb "$DB_FILE") / 1024 * 3 + 50 ))
+    have="$(free_mb "$DATA")"
+    if [ -n "$have" ] && [ "$have" -lt "$need" ]; then fail 11 "Not enough disk space (need about ${need} MB, ${have} MB free)"; fi
+
+    step "Stopping $SVC"
+    systemctl stop "$SVC" || fail 11 "Could not stop the service; nothing was changed"
+
+    step "Backing up the current database"
+    local ts bak n=1
+    ts="$(date +%Y%m%d-%H%M%S)"
+    while [ -e "$BACKUP_DIR/db-$ts" ]; do n=$((n + 1)); ts="$(date +%Y%m%d-%H%M%S)-$n"; done
+    bak="$BACKUP_DIR/db-$ts"
+    local bak_rel="${bak#"$ROOT"}"
+    if ! { mkdir -p "$bak" && chmod 700 "$BACKUPS" "$BACKUP_DIR" "$bak"; }; then
+        systemctl start "$SVC" >/dev/null 2>&1 || true
+        fail 11 "Backup failed; nothing was changed"
+    fi
+    if [ -f "$db_real" ]; then
+        local saved=yes
+        cp -p "$db_real" "$bak/db" || saved=no
+        if [ -f "$db_real-wal" ]; then cp -p "$db_real-wal" "$bak/db-wal" || saved=no; fi
+        if [ -f "$db_real-shm" ]; then cp -p "$db_real-shm" "$bak/db-shm" || saved=no; fi
+        if [ "$saved" != yes ]; then
+            systemctl start "$SVC" >/dev/null 2>&1 || true
+            fail 11 "Backup failed; nothing was changed"
+        fi
+        info "Database backup $ts saved in $bak_rel"
+    else
+        echo none > "$bak/none"
+        info "There was no database yet; nothing to back up"
+    fi
+
+    local broken="" new=0 kept=0
+    step "Installing the database"
+    rm -f "$db_real-wal" "$db_real-shm"
+    if ! mkdir -p "$(dirname "$db_real")"; then
+        broken="installing the database failed"
+    elif ! { cp "$DB_FILE" "$db_real.stackdev-new" && chown "$owner" "$db_real.stackdev-new" && chmod 640 "$db_real.stackdev-new" && mv -f "$db_real.stackdev-new" "$db_real"; }; then
+        rm -f "$db_real.stackdev-new"
+        broken="installing the database failed"
+    else
+        if command -v restorecon >/dev/null 2>&1; then restorecon "$db_real" >/dev/null 2>&1 || true; fi
+        info "Database installed in $db_env"
+    fi
+
+    step "Adding the uploaded files"
+    if [ -n "$broken" ]; then
+        info "Skipped because the database was not installed"
+    elif [ -z "$UPLOADS_BUNDLE" ]; then
+        info "There are no uploaded files to add"
+    else
+        local stage="$RUN_DIR/uploads-new" rel
+        rm -rf "$stage"; mkdir -p "$stage"
+        if ! tar -xzf "$UPLOADS_BUNDLE" --no-same-owner -C "$stage" 2>/dev/null; then
+            broken="the uploaded files could not be unpacked"
+        elif ! mkdir -p "$up_real"; then
+            broken="copying the uploaded files failed"
+        else
+            while IFS= read -r -d '' f; do
+                rel="${f#./}"
+                if [ -e "$up_real/$rel" ]; then kept=$((kept + 1)); continue; fi
+                if ! { mkdir -p "$(dirname "$up_real/$rel")" && cp -p "$stage/$rel" "$up_real/$rel"; }; then broken="copying the uploaded files failed"; break; fi
+                printf '%s\0' "$up_real/$rel" >> "$CREATED"
+                new=$((new + 1))
+            done < <(cd "$stage" && find . -type f -print0)
+            chown -R "$owner" "$up_real" 2>/dev/null || true
+            chmod -R u=rwX,g=rX,o= "$up_real" 2>/dev/null || true
+            if command -v restorecon >/dev/null 2>&1; then restorecon -R "$up_real" >/dev/null 2>&1 || true; fi
+        fi
+        [ -n "$broken" ] || info "Added $new new file(s); $kept already on the server were kept"
+    fi
+
+    step "Starting $SVC and checking it is healthy"
+    if [ -n "$broken" ]; then
+        info "Skipped because a step failed"
+    else
+        systemctl start "$SVC" || broken="the service did not start"
+        if [ -z "$broken" ] && ! wait_healthy "$SVC" "$WAIT"; then broken="the service is not healthy after ${WAIT}s"; fi
+    fi
+
+    if [ -n "$broken" ]; then
+        warn "Import failed: $broken"
+        show_journal "$SVC"
+        step "Going back to the previous database ($ts)"
+        if db_rollback "$bak" "$db_real" "$owner"; then
+            fail 20 "The new database failed ($broken). The previous database is back and the service is running again."
+        fi
+        show_journal "$SVC"
+        fail 21 "The new database failed ($broken) AND restoring the previous one failed. The backup is in $bak_rel"
+    fi
+
+    local old
+    for old in $(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'db-*' -printf '%f\n' 2>/dev/null | sort -r | tail -n +6); do rm -rf "${BACKUP_DIR:?}/$old"; done
+    step "Done"
+    kv db_backup "$ts"
+    kv database "$db_env"
+    kv uploads_new "$new"
+    kv uploads_kept "$kept"
+    local state; state="$(timeout 15 systemctl is-active "$SVC" 2>/dev/null || true)"
+    kv active "${state:-unknown}"
+    echo "##DONE"
+}
+
 case "$CMD" in
+    sqlite-import) cmd_sqlite_import ;;
     preflight)  cmd_preflight ;;
     discover)   cmd_discover ;;
     prepare)    cmd_prepare ;;
@@ -904,6 +1192,7 @@ case "$CMD" in
     provision)  cmd_provision ;;
     site)       cmd_site ;;
     db-create)  cmd_db_create ;;
+    sql-apply)  cmd_sql_apply ;;
     check)      cmd_check ;;
     *) fail 10 "Unknown command: ${CMD:-<none>}" ;;
 esac
