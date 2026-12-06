@@ -186,11 +186,13 @@ public static class DeployService
     public const int CheckLimitSec = 90;
 
     /// <summary>Facts about the server and one service name (does it exist, which runtimes, which port is free...).</summary>
-    public static RemoteResult Preflight(Server server, string service, CancellationToken ct = default, Action<RemoteEvent>? onEvent = null)
+    public static RemoteResult Preflight(Server server, string service, CancellationToken ct = default, Action<RemoteEvent>? onEvent = null, string? domain = null)
     {
         using var session = new RemoteSession(server);
         if (session.Open(ct) is { } e) return new RemoteResult { LaunchError = e };
-        return session.Execute("preflight", new[] { "--svc", service }, onEvent, ct, timeoutSec: PreflightLimitSec, idleSec: 40);
+        // With a domain the server also says whether another site already answers to it (domain_conflict).
+        var args = string.IsNullOrWhiteSpace(domain) ? new[] { "--svc", service } : new[] { "--svc", service, "--domain", domain.Trim() };
+        return session.Execute("preflight", args, onEvent, ct, timeoutSec: PreflightLimitSec, idleSec: 40);
     }
 
     /// <summary>

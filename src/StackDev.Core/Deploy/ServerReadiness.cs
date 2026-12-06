@@ -24,7 +24,8 @@ public static class ServerReadiness
         string? Domain,
         string? DnsProblem,          // null when the domain points at the server
         bool WantHttps,
-        string? PortsProblem = null);   // null when ports 80 and 443 answer (or were not checked)
+        string? PortsProblem = null,    // null when ports 80 and 443 answer (or were not checked)
+        string? ServiceName = null);    // the name the facts were asked about, for the messages
 
     public static string Fact(IReadOnlyDictionary<string, string> facts, string key) => facts.TryGetValue(key, out var v) ? v : "";
 
@@ -108,8 +109,10 @@ public static class ServerReadiness
             else if (free < 1000) list.Add(new("disk", CheckLevel.Warn, "Espacio en disco", $"Quedan {free} MB libres; es poco para varias versiones guardadas."));
             else list.Add(new("disk", CheckLevel.Ok, "Espacio en disco", $"{free} MB libres."));
         }
-        if (Fact(f, "service_exists") == "yes")
-            list.Add(new("exists", CheckLevel.Warn, "Nombre del servicio", "Ya existe un servicio con ese nombre. Elige otro, o usa «Subir API» si es el mismo."));
+        if (ReplaceGuard.Classify(f) == ExistingKind.Foreign)
+            list.Add(new("exists", CheckLevel.Warn, "Nombre del servicio", ReplaceGuard.ForeignExplanation(i.ServiceName ?? "el servicio")));
+        else if (Fact(f, "service_exists") == "yes")
+            list.Add(new("exists", CheckLevel.Warn, "Nombre del servicio", "Ya existe un servicio con ese nombre. Elige otro, usa «Subir API» si es el mismo, o marca «Reemplazar» en las opciones avanzadas del formulario para rehacerlo."));
         return list;
     }
 

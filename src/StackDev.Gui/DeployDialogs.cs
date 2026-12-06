@@ -222,7 +222,8 @@ public static class DeployDialogs
 
     /// <summary>Asks what a new API needs: the essentials first, the rest under «Opciones avanzadas». Null when cancelled.</summary>
     public static ProvisionRequest? ProvisionForm(Window? owner, Server server, string service, string dll, string domain, int port, int? runtime,
-        string? autoDomain = null, ProjectHints.DatabaseHint? dbHint = null, string? apiLabel = null)
+        string? autoDomain = null, ProjectHints.DatabaseHint? dbHint = null, string? apiLabel = null,
+        IReadOnlyDictionary<string, string>? serverFacts = null, Func<string, string, IReadOnlyDictionary<string, string>?>? inspect = null)
     {
         var w = ServerDialogs.Base(owner, "Crear una API nueva", 600);
         var root = new StackPanel { Margin = new Thickness(22) };
@@ -231,6 +232,11 @@ public static class DeployDialogs
         if (apiLabel is not null) root.Children.Add(Body("API detectada: " + apiLabel, 12.5));
 
         var svc = ServerDialogs.Field(root, "Nombre del servicio", service, "Minúsculas, números y guiones, hasta 40 caracteres (ej. mi-api).", 40);
+        // what the server said about the service the form opened with; another name is only known when «Crear API» asks the server again
+        var initialExisting = serverFacts is null ? ExistingKind.None : ReplaceGuard.Classify(serverFacts);
+        var existing = initialExisting;
+        var existsHint = new TextBlock { FontSize = 11.5, Foreground = P("WarnBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, -4, 0, 10), Visibility = Visibility.Collapsed };
+        root.Children.Add(existsHint);
         var dom = ServerDialogs.Field(root, "Dirección pública de la API", string.IsNullOrWhiteSpace(domain) ? autoDomain ?? "" : domain,
             autoDomain is not null
                 ? "Ya viene una dirección gratuita que apunta a tu servidor, sin configurar DNS. Si tienes un dominio propio, escríbelo aquí (su registro A debe apuntar a " + server.Host + ", sin proxy si usas Cloudflare)."
@@ -283,7 +289,25 @@ public static class DeployDialogs
         var admin = new PasswordBox { Margin = new Thickness(0, 0, 0, 2), MaxLength = 100 };
         advanced.Children.Add(admin);
         advanced.Children.Add(Muted("Vacía = se genera una fuerte y te la muestro una sola vez. La clave JWT se genera siempre."));
-        var more = new Button { Content = "Opciones avanzadas  ▸", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) };
+
+        // replacing a service that already exists: off by default, and it asks for the name like «Subir API» does
+        var replace = new CheckBox { Content = "Reemplazar si el servicio ya existe", Foreground = P("TextBrush"), Margin = new Thickness(0, 8, 0, 3) };
+        advanced.Children.Add(replace);
+        advanced.Children.Add(Muted(ReplaceGuard.Explanation));
+        var confirmPanel = new StackPanel { Visibility = Visibility.Collapsed };
+        var confirmBox = ServerDialogs.Field(confirmPanel, "Para confirmar, escribe el nombre del servicio", "", "Esto reemplaza el servicio que ya está en el servidor.", 40);
+        advanced.Children.Add(confirmPanel);
+        void SyncExisting()
+        {
+            existsHint.Text = existing == ExistingKind.None || replace.IsChecked == true ? "" : ReplaceGuard.ExistsMessage(svc.Text.Trim(), existing);
+            existsHint.Visibility = existsHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            confirmPanel.Visibility = replace.IsChecked == true && existing != ExistingKind.None ? Visibility.Visible : Visibility.Collapsed;
+        }
+        // another name than the one the server was asked about stays unknown until «Crear API» asks again
+        svc.TextChanged += (_, _) => { existing = string.Equals(svc.Text.Trim(), service, StringComparison.Ordinal) ? initialExisting : ExistingKind.None; SyncExisting(); };
+        replace.Click += (_, _) => SyncExisting();
+        SyncExisting();
+        var more =new Button { Content = "Opciones avanzadas  ▸", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) };
         more.Click += (_, _) =>
         {
             var show = advanced.Visibility != Visibility.Visible;
@@ -319,12 +343,27 @@ public static class DeployDialogs
             if (dllBox.Text.Trim().Length == 0) { Problem("Escribe el archivo .dll que arranca la API (ej. MiApi.dll).", dllBox, true); return; }
             if (ServerValidation.CheckPort(portBox.Text, out var p) is { } portProblem) { Problem(portProblem.Message, portBox, true); return; }
             if (!Sh.ValidPort(p)) { Problem("El puerto debe estar entre 1024 y 65535.", portBox, true); return; }
+            var name = svc.Text.Trim();
+            var domainText = ServerService.CleanDomain(dom.Text) ?? "";
+            // ask the server about this name and domain before sending anything: it may already exist, or another site may own the domain
+            string? siteConflict = null;
+            if (inspect is not null)
+            {
+                IReadOnlyDictionary<string, string>? facts;
+                var previous = System.Windows.Input.Mouse.OverrideCursor;
+                System.Windows.Input.Mouse.OverrideCursor = System.Windows.Input.Cursors.Wait;
+                try { facts = inspect(name, domainText); }
+                finally { System.Windows.Input.Mouse.OverrideCursor = previous; }
+                if (facts is null) { Problem("No pude revisar el servidor para ver si «" + name + "» ya existe. Inténtalo de nuevo.", null); return; }
+                existing = ReplaceGuard.Classify(facts);
+                siteConflict = ReplaceGuard.SiteConflict(facts);
+            }
             var req = new ProvisionRequest
             {
                 Server = server,
-                Service = svc.Text.Trim(),
+                Service = name,
                 Dll = dllBox.Text.Trim(),
-                Domain = ServerService.CleanDomain(dom.Text) ?? "",
+                Domain = domainText,
                 Port = p,
                 Database = kinds[kind],
                 PostgresConnection = pg.Text.Trim(),
@@ -333,7 +372,15 @@ public static class DeployDialogs
                 IssueCertificate = https,
                 CertificateEmail = email.Text.Trim(),
                 RuntimeMajor = runtime,
+                Overwrite = ReplaceGuard.ShouldOverwrite(replace.IsChecked == true, existing),
             };
+            var replaceAsked = replace.IsChecked == true && existing != ExistingKind.None;
+            SyncExisting();
+            if (ReplaceGuard.Check(req, existing, siteConflict, confirmBox.Text) is { } blocked)
+            {
+                Problem(blocked, replaceAsked && siteConflict is null ? confirmBox : null, existing != ExistingKind.None);
+                return;
+            }
             if (ProvisionService.Validate(req) is { } problem) { Problem(problem, null); return; }
             result = req;
             w.Close();
@@ -414,6 +461,54 @@ public static class DeployDialogs
         public Func<string> Value = () => "";
         public TextBox? KeyBox;
         public UIElement Element = new Grid();
+    }
+
+    /// <summary>Lets the user tick which tables of the local database to copy. Returns the chosen ones, or null if cancelled.</summary>
+    public static List<string>? PickTables(Window? owner, IReadOnlyList<string> tables, ISet<string> preselected)
+    {
+        var w = ServerDialogs.Base(owner, "Tablas que se copian al servidor", 560);
+        w.SizeToContent = SizeToContent.Manual;
+        w.Height = Math.Min(620, SystemParameters.WorkArea.Height - 60);
+        w.ResizeMode = ResizeMode.CanResize;
+
+        var boxes = new List<CheckBox>();
+        var list = new StackPanel();
+        foreach (var t in tables)
+        {
+            var cb = new CheckBox { Content = t, IsChecked = preselected.Contains(t), Margin = new Thickness(0, 0, 0, 6), Foreground = P("TextBrush"), FontFamily = new FontFamily("Cascadia Mono, Consolas") };
+            boxes.Add(cb);
+            list.Children.Add(cb);
+        }
+
+        var root = new Grid { Margin = new Thickness(22) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition());
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.Children.Add(Muted("Se copian solo los datos (las tablas ya deben existir en el servidor: aplica antes los scripts SQL). Las filas que ya estén en el servidor no se tocan."));
+        var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 10, 0, 4) };
+        Grid.SetRow(scroll, 1);
+        root.Children.Add(scroll);
+        var error = ServerDialogs.Error();
+        var ok = ServerDialogs.Button("Continuar", true);
+        var cancel = ServerDialogs.Button("Cancelar", false);
+        var foot = new StackPanel();
+        foot.Children.Add(error);
+        foot.Children.Add(ServerDialogs.ButtonRow(cancel, ok));
+        Grid.SetRow(foot, 2);
+        root.Children.Add(foot);
+
+        List<string>? chosen = null;
+        ok.Click += (_, _) =>
+        {
+            var picked = boxes.Where(b => b.IsChecked == true).Select(b => (string)b.Content).ToList();
+            if (picked.Count == 0) { error.Text = "Marca al menos una tabla."; error.Visibility = Visibility.Visible; return; }
+            chosen = picked;
+            w.Close();
+        };
+        cancel.Click += (_, _) => w.Close();
+        w.Content = root;
+        w.ShowDialog();
+        return chosen;
     }
 
     /// <summary>
@@ -526,6 +621,7 @@ public static class DeployDialogs
 
         var saved = false;
         var doRestart = false;
+        var warned = new HashSet<string>();
         void Apply(bool withRestart)
         {
             var wanted = new Dictionary<string, string>();
@@ -538,6 +634,16 @@ public static class DeployDialogs
                 var value = r.Value();
                 if (value.Contains('\n') || value.Contains('\r')) { error.Text = $"El valor de «{key}» no puede tener saltos de línea."; error.Visibility = Visibility.Visible; return; }
                 wanted[key] = value;
+            }
+            var probe = new EnvFile();
+            foreach (var (k, v) in wanted) probe.Set(k, v);
+            var bad = SqlService.CheckConnectionStrings(probe).Where(p => !warned.Contains(p)).ToList();
+            if (bad.Count > 0)
+            {
+                foreach (var p in bad) warned.Add(p);
+                error.Text = "Revisa antes de guardar (si estás seguro, vuelve a pulsar guardar):\n" + string.Join("\n", bad);
+                error.Visibility = Visibility.Visible;
+                return;
             }
             var changed = false;
             foreach (var r in rows.Where(r => !r.IsNew && (r.Removed || !wanted.ContainsKey(r.Key))))

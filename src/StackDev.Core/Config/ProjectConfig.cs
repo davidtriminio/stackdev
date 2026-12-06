@@ -89,9 +89,26 @@ public sealed class WebConfig : ConfigSection
 {
     [JsonPropertyName("folder")] public string? Folder { get; set; }
     [JsonPropertyName("url")] public string? Url { get; set; }
+    /// <summary>Name of the interface at <see cref="Url"/> when the project has several (for example "Usuario").</summary>
+    [JsonPropertyName("name")] public string? Name { get; set; }
+    /// <summary>Other interfaces served by the same start command (for example the admin panel).</summary>
+    [JsonPropertyName("apps")] public List<WebAppConfig>? Apps { get; set; }
     [JsonPropertyName("start")] public string? Start { get; set; }
     [JsonPropertyName("test")] public string? Test { get; set; }
     [JsonPropertyName("build")] public string? Build { get; set; }
+    [JsonPropertyName("install")] public string? Install { get; set; }
+}
+
+/// <summary>One more interface of the web part: it has its own address, and the web's start command brings it up.</summary>
+public sealed class WebAppConfig : ConfigSection
+{
+    [JsonPropertyName("name")] public string? Name { get; set; }
+    [JsonPropertyName("url")] public string? Url { get; set; }
+    /// <summary>Folder (relative to the project) when this interface lives apart from the web's. Empty: the web's own folder.</summary>
+    [JsonPropertyName("folder")] public string? Folder { get; set; }
+    /// <summary>Command that starts only this interface. Empty: the web's start command already brings it up.</summary>
+    [JsonPropertyName("start")] public string? Start { get; set; }
+    /// <summary>Installs its dependencies (offered when its <c>node_modules</c> is missing).</summary>
     [JsonPropertyName("install")] public string? Install { get; set; }
 }
 

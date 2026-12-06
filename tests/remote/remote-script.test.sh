@@ -22,7 +22,8 @@ case "$cmd" in
   stop) echo inactive > "$ST/$1.state" ;;
   start|restart)
     svc="$1"
-    if [ -e "$SD_ROOT/var/www/$svc/BROKEN" ] || grep -qs '^BREAK=1' "$SD_ROOT/etc/$svc/$svc.env"; then echo failed > "$ST/$svc.state"; else echo active > "$ST/$svc.state"; fi ;;
+    if [ -e "$SD_ROOT/.failonce" ]; then rm -f "$SD_ROOT/.failonce"; echo failed > "$ST/$svc.state"
+    elif [ -e "$SD_ROOT/var/www/$svc/BROKEN" ] || grep -qs '^BREAK=1' "$SD_ROOT/etc/$svc/$svc.env"; then echo failed > "$ST/$svc.state"; else echo active > "$ST/$svc.state"; fi ;;
   is-active) q=0; [ "$1" = "--quiet" ] && { q=1; shift; }; s="$(cat "$ST/$1.state" 2>/dev/null || echo inactive)"; [ $q = 0 ] && echo "$s"; [ "$s" = active ]; exit $? ;;
   show) svc="$1"; shift; case "$1" in -p) p="$2";; esac
         case "$p" in User) echo "$svc";; Group) echo "$svc";; NRestarts) echo 0;; *) echo "";; esac ;;
@@ -67,6 +68,7 @@ cat > "$STUBS/psql" <<'S'
 #!/bin/sh
 echo "ARGS: $*" >> "$SD_ROOT/.psql.log"
 [ -t 0 ] || cat >> "$SD_ROOT/.psql.log"
+case "$*" in *"SELECT 1"*) [ -n "${PSQL_EXISTS:-}" ] && echo 1 ;; esac
 exit 0
 S
 chmod +x "$STUBS"/*
@@ -164,6 +166,21 @@ hasnt "$o" "Ab3dEf6hIj9lMn2pQr5tUv8x" "password never printed"
 printf "bad'; DROP\n" > "$RUN/db2.pw"
 o="$(R db-create --svc shop-api --run-dir "$RUN" --pw-file "$RUN/db2.pw")"; eq "$(code "$o")" 10 "unsafe password rejected"
 o="$(R db-create --svc shop-api --run-dir "$RUN" --pw-file /etc/passwd)"; eq "$(code "$o")" 10 "password file outside run dir"
+echo "== sql-apply runs the scripts in name order as the API user"
+SQLD="$T/sqlsrc"; mkdir -p "$SQLD"
+echo "CREATE TABLE b();" > "$SQLD/02-b.sql"; echo "CREATE TABLE a();" > "$SQLD/01-a.sql"; echo x > "$SQLD/notes.txt"
+(cd "$SQLD" && tar -czf "$RUN/sql.tgz" 02-b.sql 01-a.sql && tar -czf "$RUN/evil.tgz" notes.txt)
+export PSQL_EXISTS=1
+o="$(R sql-apply --run-dir "$RUN" --sql-bundle "$RUN/sql.tgz" --db-name shop_api --db-user shop_api_app)"
+eq "$(code "$o")" 0 "sql-apply exit"; has "$o" "##KV applied=2" "two scripts applied"
+log="$(cat "$SD_ROOT/.psql.log")"; has "$log" "-d shop_api" "database used"
+a="$(grep -n 'CREATE TABLE a' <<<"$log" | cut -d: -f1)"; b="$(grep -n 'CREATE TABLE b' <<<"$log" | cut -d: -f1)"
+[ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok || bad "scripts not applied in name order"
+o="$(R sql-apply --run-dir "$RUN" --sql-bundle "$RUN/evil.tgz" --db-name shop_api --db-user shop_api_app)"; eq "$(code "$o")" 40 "non-sql file rejected"
+o="$(R sql-apply --run-dir "$RUN" --sql-bundle "$RUN/sql.tgz" --db-name "x;drop" --db-user shop_api_app)"; eq "$(code "$o")" 10 "unsafe database name rejected"
+o="$(R sql-apply --run-dir "$RUN" --sql-bundle /etc/passwd --db-name shop_api --db-user shop_api_app)"; eq "$(code "$o")" 10 "bundle outside run dir"
+unset PSQL_EXISTS
+o="$(R sql-apply --run-dir "$RUN" --sql-bundle "$RUN/sql.tgz" --db-name shop_api --db-user shop_api_app)"; eq "$(code "$o")" 30 "missing database reported"
 rm -f "$SD_ROOT/.psql.log"
 
 echo "== the deployed content is remembered so the same build is not uploaded again"
@@ -241,6 +258,47 @@ eq "$(stat -c %a "$SD_ROOT/etc/shop-api/shop-api.env")" 640 "env mode"
 [ ! -e "$RUN/p.env" ] && ok || bad "provision env should be shredded"
 printf 'ASPNETCORE_URLS=http://127.0.0.1:5051\n' > "$RUN/p.env"
 o="$(R provision --svc shop-api --dll Shop.Api.dll --domain shop.example.com --port 5051 --web apache --run-dir "$RUN" --env-file "$RUN/p.env")"; eq "$(code "$o")" 11 "re-provision refused without --force"
+
+echo "== provision with --force over a service that already exists"
+# an active stackdev service: stopped, unit and env rewritten with a copy of the old ones, site rewritten with a copy
+echo active > "$SD_ROOT/.state/shop-api.state"
+echo "# old unit" >> "$SD_ROOT/etc/systemd/system/shop-api.service"
+printf 'ASPNETCORE_URLS=http://127.0.0.1:5050\nJwt__Key=NEW\n' > "$RUN/p.env"
+o="$(R provision --svc shop-api --dll Shop.Api.dll --domain shop.example.com --port 5050 --web apache --run-dir "$RUN" --env-file "$RUN/p.env" --force)"
+eq "$(code "$o")" 0 "force provision over an active service exit"
+eq "$(cat "$SD_ROOT/.state/shop-api.state")" inactive "old service stopped before rewriting"
+has "$o" "##INFO The previous service was stopped" "stop is announced"
+has "$(cat "$SD_ROOT/etc/shop-api/shop-api.env")" "Jwt__Key=NEW" "env replaced"
+ls "$SD_ROOT/var/backups/stackdev/shop-api"/env-* >/dev/null 2>&1 && ok || bad "previous env backed up"
+grep -q "old unit" "$SD_ROOT/var/backups/stackdev/shop-api"/unit-* 2>/dev/null && ok || bad "previous unit backed up"
+hasnt "$(cat "$SD_ROOT/etc/systemd/system/shop-api.service")" "old unit" "unit rewritten"
+ls "$SD_ROOT/etc/httpd/conf.d"/shop-api.conf.stackdev-*.bak >/dev/null 2>&1 && ok || bad "previous site backed up"
+# a service installed by hand: inactive, no /var/www/<svc>, no env, its unit somewhere else in the file layout
+printf '[Service]\nExecStart=/usr/bin/dotnet /opt/vitrine/Vitrine.dll\n' > "$SD_ROOT/etc/systemd/system/api-vitrine.service"
+echo inactive > "$SD_ROOT/.state/api-vitrine.state"
+o="$(R preflight --svc api-vitrine --domain vitrine-api.example.com)"
+has "$o" "##KV service_exists=yes" "hand-made service seen"; has "$o" "##KV app_dir=no" "no app dir"; has "$o" "##KV env_file=no" "no env file"; has "$o" "##KV domain_conflict=$" "no other site for the domain"
+printf 'ASPNETCORE_URLS=http://127.0.0.1:5080\n' > "$RUN/p5.env"
+o="$(R provision --svc api-vitrine --dll Vitrine.Api.dll --domain vitrine-api.example.com --port 5080 --web apache --run-dir "$RUN" --env-file "$RUN/p5.env")"
+eq "$(code "$o")" 11 "hand-made service refused without --force"
+printf 'ASPNETCORE_URLS=http://127.0.0.1:5080\n' > "$RUN/p5.env"
+o="$(R provision --svc api-vitrine --dll Vitrine.Api.dll --domain vitrine-api.example.com --port 5080 --web apache --run-dir "$RUN" --env-file "$RUN/p5.env" --force)"
+eq "$(code "$o")" 0 "force provision over a hand-made inactive service exit"
+has "$(cat "$SD_ROOT/etc/systemd/system/api-vitrine.service")" "EnvironmentFile=/etc/api-vitrine/api-vitrine.env" "hand-made unit rewritten"
+hasnt "$(cat "$SD_ROOT/etc/systemd/system/api-vitrine.service")" "/opt/vitrine" "old path gone from the unit"
+has "$(cat "$SD_ROOT/etc/httpd/conf.d/api-vitrine.conf")" "ServerName vitrine-api.example.com" "site written for the domain"
+# the same domain under another file name would give two sites: refused before anything changes
+printf '<VirtualHost *:80>\n    ServerName legacy.example.com\n    ServerAlias www.legacy.example.com\n</VirtualHost>\n' > "$SD_ROOT/etc/httpd/conf.d/legacy-site.conf"
+printf 'ASPNETCORE_URLS=http://127.0.0.1:5081\n' > "$RUN/p6.env"
+o="$(R preflight --svc api-legacy --domain www.legacy.example.com)"; has "$o" "##KV domain_conflict=/etc/httpd/conf.d/legacy-site.conf" "preflight names the site that owns the domain"
+o="$(R provision --svc api-legacy --dll L.dll --domain www.legacy.example.com --port 5081 --web apache --run-dir "$RUN" --env-file "$RUN/p6.env" --force)"
+eq "$(code "$o")" 11 "second site for a domain refused"; has "$o" "already served by /etc/httpd/conf.d/legacy-site.conf" "names the other site"
+[ ! -e "$SD_ROOT/etc/httpd/conf.d/api-legacy.conf" ] && ok || bad "no second site was written"
+# the site of the service itself (and certbot's -le-ssl copy) is not a conflict
+printf '<VirtualHost *:443>\n    ServerName shop.example.com\n</VirtualHost>\n' > "$SD_ROOT/etc/httpd/conf.d/shop-api-le-ssl.conf"
+o="$(R preflight --svc shop-api --domain shop.example.com)"; has "$o" "##KV domain_conflict=$" "own site and its ssl copy are not conflicts"
+rm -f "$SD_ROOT/etc/httpd/conf.d/shop-api-le-ssl.conf" "$SD_ROOT/etc/httpd/conf.d/legacy-site.conf"
+
 printf 'ASPNETCORE_URLS=http://127.0.0.1:5060\n' > "$RUN/p2.env"
 o="$(R provision --svc blog-api --dll Blog.Api.dll --domain blog.example.com --port 5060 --web nginx --run-dir "$RUN" --env-file "$RUN/p2.env")"
 eq "$(code "$o")" 0 "provision nginx exit"; has "$(cat "$SD_ROOT/etc/nginx/conf.d/blog-api.conf")" "proxy_pass http://127.0.0.1:5060" "nginx proxy"
@@ -300,6 +358,89 @@ exit 0
 printf 'ASPNETCORE_URLS=http://127.0.0.1:5070\n' > "$RUN/p4.env"
 o="$(R provision --svc mail-api --dll M.dll --domain mail.example.com --port 5070 --web apache --https yes --run-dir "$RUN" --env-file "$RUN/p4.env")"
 eq "$(code "$o")" 0 "provision with https and no email"; has "$o" "##KV https=ok" "provision issues the certificate without an email"
+
+
+echo "== domain change (site over a service that already has another domain)"
+printf '<VirtualHost *:443>\n    ServerName mail.example.com\n</VirtualHost>\n' > "$SD_ROOT/etc/httpd/conf.d/mail-api-le-ssl.conf"
+o="$(R site --svc mail-api --domain inbox.example.com --web apache)"
+eq "$(code "$o")" 0 "domain change exit"; has "$o" "##INFO The domain changes from mail.example.com to inbox.example.com" "the change is announced"
+has "$(cat "$SD_ROOT/etc/httpd/conf.d/mail-api.conf")" "ServerName inbox.example.com" "site rewritten for the new domain"
+hasnt "$(cat "$SD_ROOT/etc/httpd/conf.d/mail-api.conf")" "mail.example.com" "old domain gone from the site"
+[ ! -e "$SD_ROOT/etc/httpd/conf.d/mail-api-le-ssl.conf" ] && ok || bad "the https site of the old domain was moved aside"
+ls "$SD_ROOT/etc/httpd/conf.d"/mail-api-le-ssl.conf.stackdev-*.bak >/dev/null 2>&1 && ok || bad "the https site of the old domain was kept as a backup"
+o="$(R preflight --svc mail-api)"; has "$o" "##KV domain=inbox.example.com" "the service now answers on the new domain"
+printf '<VirtualHost *:80>\n    ServerName taken.example.com\n</VirtualHost>\n' > "$SD_ROOT/etc/httpd/conf.d/someone-else.conf"
+before="$(cat "$SD_ROOT/etc/httpd/conf.d/mail-api.conf")"
+o="$(R site --svc mail-api --domain taken.example.com --web apache)"
+eq "$(code "$o")" 11 "a domain served by another site is refused"; has "$o" "already served by /etc/httpd/conf.d/someone-else.conf" "the other site is named"
+eq "$(cat "$SD_ROOT/etc/httpd/conf.d/mail-api.conf")" "$before" "nothing changed when the domain is taken"
+o="$(R site --svc mail-api --domain inbox.example.com --web apache)"; eq "$(code "$o")" 0 "the same domain again is not a conflict"
+rm -f "$SD_ROOT/etc/httpd/conf.d/someone-else.conf"
+
+echo "== sqlite-import (replace the database, add the uploads, go back when it fails)"
+isvc=demo-api
+IDB="$SD_ROOT/var/lib/$isvc/$isvc.db"; IUP="$SD_ROOT/var/lib/$isvc/uploads"
+mkdir -p "$IUP"
+printf 'ASPNETCORE_URLS=http://127.0.0.1:5001\nConnectionStrings__Default=Data Source=/var/lib/%s/%s.db\nStorage__UploadsPath=/var/lib/%s/uploads\n' "$isvc" "$isvc" "$isvc" > "$SD_ROOT/etc/$isvc/$isvc.env"
+envbefore="$(cat "$SD_ROOT/etc/$isvc/$isvc.env")"
+reset_server() { printf 'old-db' > "$IDB"; printf 'old-wal' > "$IDB-wal"; printf 'old-shm' > "$IDB-shm"; rm -rf "$IUP"; mkdir -p "$IUP"; printf 'keep-me' > "$IUP/exists.jpg"; echo active > "$SD_ROOT/.state/$isvc.state"; rm -f "$SD_ROOT/.failonce"; rm -rf "$SD_ROOT/var/www/$isvc/BROKEN" "$SD_ROOT/var/backups/stackdev/$isvc"/db-*; }
+mkimport() { printf 'SQLite format 3\000new-data' > "$RUN/import.db"; IMP_SHA="$(sha "$RUN/import.db")"
+  local u="$T/up"; rm -rf "$u"; mkdir -p "$u/sub"; printf 'new-a' > "$u/a.jpg"; printf 'other' > "$u/exists.jpg"; printf 'new-b' > "$u/sub/b c.png"
+  tar -czf "$RUN/uploads.tgz" -C "$u" . ; UP_SHA="$(sha "$RUN/uploads.tgz")"; }
+SI() { R sqlite-import --svc $isvc --run-dir "$RUN" --db-file "$RUN/import.db" --sha256 "$IMP_SHA" "$@"; }
+
+reset_server; mkimport
+o="$(SI --uploads-bundle "$RUN/uploads.tgz" --uploads-sha256 "$UP_SHA" --wait 5)"
+eq "$(code "$o")" 0 "sqlite-import exit"; has "$o" "##STEP 7/7 Done" "sqlite-import steps"; has "$o" "##KV uploads_new=2" "two new uploads"; has "$o" "##KV uploads_kept=1" "one upload already there"
+has "$o" "##KV database=/var/lib/$isvc/$isvc.db" "database path"; has "$o" "##KV active=active" "service running"
+eq "$(tr -d '\0' < "$IDB")" "SQLite format 3new-data" "new database installed"
+[ ! -e "$IDB-wal" ] && [ ! -e "$IDB-shm" ] && ok || bad "-wal and -shm removed"
+eq "$(stat -c %a "$IDB")" 640 "database mode"
+bk="$(ls -d "$SD_ROOT/var/backups/stackdev/$isvc"/db-* | head -n1)"
+eq "$(cat "$bk/db")" old-db "the previous database is backed up"; eq "$(cat "$bk/db-wal")" old-wal "its wal is backed up too"
+eq "$(cat "$IUP/a.jpg")" new-a "new upload added"; eq "$(cat "$IUP/sub/b c.png")" new-b "upload with a space in a subfolder"; eq "$(cat "$IUP/exists.jpg")" keep-me "existing upload is not overwritten"
+eq "$(cat "$SD_ROOT/etc/$isvc/$isvc.env")" "$envbefore" "the env is not touched"
+[ ! -e "$RUN/import.db" ] && ok || bad "the uploaded database is removed from the server"
+
+echo "-- only the database (no uploads)"
+reset_server; mkimport
+o="$(SI --wait 5)"; eq "$(code "$o")" 0 "database-only exit"; has "$o" "##KV uploads_new=0" "no uploads added"; has "$o" "There are no uploaded files to add" "says there is nothing to add"
+
+echo "-- refused before anything changes"
+reset_server; mkimport
+o="$(R sqlite-import --svc $isvc --run-dir "$RUN" --db-file "$RUN/import.db" --sha256 "$(printf '0%.0s' $(seq 64))")"
+eq "$(code "$o")" 12 "corrupt upload refused"; eq "$(cat "$IDB")" old-db "database untouched after a corrupt upload"; eq "$(cat "$SD_ROOT/.state/$isvc.state")" active "service still running"
+mkimport; printf 'not a database at all' > "$RUN/import.db"; IMP_SHA="$(sha "$RUN/import.db")"
+o="$(SI)"; eq "$(code "$o")" 12 "a file that is not SQLite is refused"; has "$o" "not a SQLite database" "the reason is shown"; eq "$(cat "$IDB")" old-db "database untouched for a non-SQLite file"
+mkimport
+o="$(R sqlite-import --svc nope-api --run-dir "$RUN" --db-file "$RUN/import.db" --sha256 "$IMP_SHA")"; eq "$(code "$o")" 11 "a missing service is refused"
+mkimport; evil="$T/evil"; rm -rf "$evil"; mkdir -p "$evil/in"; printf x > "$evil/evil.txt"
+for kind in parent absolute; do
+  mkimport   # the uploaded database is shredded when an import is refused, so each round uploads it again
+  if [ "$kind" = parent ]; then tar -czP -f "$RUN/uploads.tgz" --transform='s,^.*/,../,' "$evil/evil.txt" 2>/dev/null; else tar -czP -f "$RUN/uploads.tgz" "$evil/evil.txt" 2>/dev/null; fi
+  UP_SHA="$(sha "$RUN/uploads.tgz")"
+  tar -tzf "$RUN/uploads.tgz" | grep -qE '^(/|\.\./)' && ok || bad "the test archive really has an unsafe path ($kind)"
+  o="$(SI --uploads-bundle "$RUN/uploads.tgz" --uploads-sha256 "$UP_SHA")"; eq "$(code "$o")" 12 "an upload with an unsafe path is refused ($kind)"; has "$o" "unsafe path" "the unsafe path is named ($kind)"
+  eq "$(cat "$IDB")" old-db "database untouched for an unsafe upload ($kind)"
+done
+sed -i 's|Data Source=/var/lib/[^;]*|Data Source=/tmp/elsewhere.db|' "$SD_ROOT/etc/$isvc/$isvc.env"
+mkimport; o="$(SI)"; eq "$(code "$o")" 11 "a database outside the data folder is refused"; has "$o" "not a SQLite file in its data folder" "the reason is shown for the path"
+printf '%s\n' "$envbefore" > "$SD_ROOT/etc/$isvc/$isvc.env"
+
+echo "-- a failed start goes back to the previous database and removes the new uploads"
+reset_server; mkimport; touch "$SD_ROOT/.failonce"
+o="$(SI --uploads-bundle "$RUN/uploads.tgz" --uploads-sha256 "$UP_SHA" --wait 5)"
+eq "$(code "$o")" 20 "failed start is rolled back"; has "$o" "Import failed: the service is not healthy" "the failure is explained"; has "$o" "The previous database is back" "the way back is reported"
+eq "$(cat "$IDB")" old-db "previous database restored"; eq "$(cat "$IDB-wal")" old-wal "previous wal restored"
+[ ! -e "$IUP/a.jpg" ] && [ ! -e "$IUP/sub/b c.png" ] && ok || bad "the uploads added by the failed import are removed"
+eq "$(cat "$IUP/exists.jpg")" keep-me "uploads that were already there stay"
+eq "$(cat "$SD_ROOT/.state/$isvc.state")" active "service is running again"
+ls -d "$SD_ROOT/var/backups/stackdev/$isvc"/db-* >/dev/null 2>&1 && ok || bad "the backup is kept"
+
+echo "-- when going back fails too it says where the backup is"
+reset_server; mkimport; touch "$SD_ROOT/var/www/$isvc/BROKEN"
+o="$(SI --wait 5)"; eq "$(code "$o")" 21 "failed rollback exit"; has "$o" "AND restoring the previous one failed" "says the rollback failed"; has "$o" "The backup is in /var/backups/stackdev/$isvc/db-" "names the backup"
+rm -f "$SD_ROOT/var/www/$isvc/BROKEN"; reset_server
 
 echo; echo "$PASS passed, $FAIL failed"
 rm -rf "$T"

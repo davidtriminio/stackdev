@@ -16,6 +16,28 @@ public class ReadinessTests
     private static CheckItem Item(List<CheckItem> l, string id) => l.Single(c => c.Id == id);
 
     [Fact]
+    public void A_service_that_stackdev_made_is_told_to_use_upload_or_replace()
+    {
+        var f = Facts(exists: "yes"); f["app_dir"] = "yes"; f["env_file"] = "yes";
+        var text = Item(Eval(f), "exists").Detail;
+        Assert.Contains("Subir API", text);
+        Assert.DoesNotContain("instalado a mano", text);
+    }
+
+    [Fact]
+    public void A_service_installed_by_hand_is_explained_and_the_way_to_remove_it_is_given()
+    {
+        var f = Facts(exists: "yes"); f["app_dir"] = "no"; f["env_file"] = "no";
+        var item = ServerReadiness.Evaluate(new(f, "apache", 10, "api.x.com", null, true, ServiceName: "api-vitrine")).Single(c => c.Id == "exists");
+        Assert.Equal(CheckLevel.Warn, item.Level);
+        Assert.Contains("instalado a mano", item.Detail);
+        Assert.Contains("/var/www/api-vitrine", item.Detail);
+        Assert.Contains("Hay que quitar ese servicio antes de crear el nuevo", item.Detail);
+        Assert.Contains("sudo systemctl disable --now api-vitrine", item.Detail);
+        Assert.Contains("/etc/systemd/system/api-vitrine.service", item.Detail);
+    }
+
+    [Fact]
     public void A_ready_server_has_nothing_to_fix()
     {
         var l = Eval(Facts());

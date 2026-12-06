@@ -34,6 +34,10 @@ public sealed class DbSettings : GroupSettings
     [CommandOption("--archivo <RUTA>")]
     [Description("Con «restore»: el respaldo a restaurar (por defecto el más reciente).")]
     public string? FilePath { get; init; }
+
+    [CommandOption("--base <RUTA>")]
+    [Description("Con «import-sqlite»: la base SQLite local a llevar al servidor (por defecto la de appsettings.json).")]
+    public string? Database { get; init; }
 }
 
 public abstract class GroupCommand<T> : Command<T> where T : GroupSettings
@@ -76,6 +80,12 @@ public sealed class EmuCommand : GroupCommand<EmuSettings> { protected override 
 public sealed class DbCommand : GroupCommand<DbSettings>
 {
     protected override string Group => "db";
+
+    // «import-sqlite» talks to the server, not to the Postgres container, so it is not one of the menu operations
+    public override int Execute(CommandContext context, DbSettings st) =>
+        string.Equals(st.Operation.Trim(), SqliteImportCommand.Name, StringComparison.OrdinalIgnoreCase)
+            ? SqliteImportCommand.Run(st)
+            : base.Execute(context, st);
 
     protected override Func<Session, bool>? Special(DbSettings st, string action) =>
         action == "restore" && !string.IsNullOrWhiteSpace(st.FilePath) ? s => s.Postgres.Restore(st.FilePath) : null;

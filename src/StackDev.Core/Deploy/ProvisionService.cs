@@ -177,6 +177,22 @@ public static class ProvisionService
         return new(true, pending ? "El sitio quedó creado, pero el certificado sigue pendiente." : "Sitio y certificado HTTPS listos.", null, pending);
     }
 
+    /// <summary>The arguments of the remote <c>provision</c> command. <c>--force</c> only when the request replaces an existing service.</summary>
+    public static List<string> BuildArgs(ProvisionRequest req, string runDir)
+    {
+        var args = new List<string>
+        {
+            "--svc", req.Service, "--dll", req.Dll, "--domain", req.Domain, "--port", req.Port.ToString(),
+            "--web", string.Equals(req.Server.Web, "nginx", StringComparison.OrdinalIgnoreCase) ? "nginx" : "apache",
+            "--run-dir", runDir, "--env-file", runDir + "/initial.env",
+            "--https", req.IssueCertificate ? "yes" : "no",
+        };
+        if (!string.IsNullOrWhiteSpace(req.CertificateEmail)) { args.Add("--email"); args.Add(req.CertificateEmail!); }
+        if (req.RuntimeMajor is int m) { args.Add("--runtime"); args.Add(m.ToString()); }
+        if (req.Overwrite) args.Add("--force");
+        return args;
+    }
+
     public static ProvisionResult Provision(ProvisionRequest req, Action<ProgressEvent> progress, CancellationToken ct)
     {
         void P(string message, Level level = Level.Normal, int percent = -1) => progress(new ProgressEvent("Aprovisionar", message, level, percent));
@@ -209,16 +225,7 @@ public static class ProvisionService
             if (session.Upload(local, "initial.env", 60, ct) is { } upError) return new(false, upError);
             try { File.Delete(local); } catch (IOException) { }
 
-            var args = new List<string>
-            {
-                "--svc", req.Service, "--dll", req.Dll, "--domain", req.Domain, "--port", req.Port.ToString(),
-                "--web", string.Equals(req.Server.Web, "nginx", StringComparison.OrdinalIgnoreCase) ? "nginx" : "apache",
-                "--run-dir", session.RunDir!, "--env-file", session.RunDir + "/initial.env",
-                "--https", req.IssueCertificate ? "yes" : "no",
-            };
-            if (!string.IsNullOrWhiteSpace(req.CertificateEmail)) { args.Add("--email"); args.Add(req.CertificateEmail!); }
-            if (req.RuntimeMajor is int m) { args.Add("--runtime"); args.Add(m.ToString()); }
-            if (req.Overwrite) args.Add("--force");
+            var args = BuildArgs(req, session.RunDir!);
 
             var result = session.Execute("provision", args, e => DeployService.Relay(e, 10, 85, progress), CancellationToken.None, env.SecretValues());
             if (!result.Ok)

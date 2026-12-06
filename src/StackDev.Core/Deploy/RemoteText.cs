@@ -88,6 +88,21 @@ public static class RemoteText
         E("Could not create the database user", "No se pudo crear el usuario de base de datos");
         E("Could not create the database", "No se pudo crear la base de datos");
         E("Invalid database password", "La clave de la base de datos no es válida");
+        E("Invalid database name", "El nombre de la base de datos no es válido");
+        E("Invalid database user", "El usuario de la base de datos no es válido");
+        E("Invalid package path", "La ruta del paquete no es válida");
+        E("Checking the package", "Revisando los scripts subidos");
+        E("Checking the database", "Revisando la base de datos");
+        R(@"Running (.+) script\(s\) in (.+)", "Aplicando $1 script(s) en $2");
+        R(@"Applying (.+)", "Aplicando $1");
+        E("PostgreSQL is not installed on this server", "PostgreSQL no está instalado en este servidor");
+        E("The package is not valid", "El paquete de scripts no es válido");
+        E("The package has no files", "El paquete no tiene archivos");
+        R(@"Not a plain \.sql file: (.+)", "No es un archivo .sql simple: $1");
+        E("Could not unpack the package", "No se pudo abrir el paquete de scripts");
+        R(@"The database (\S+) does not exist", "La base de datos $1 no existe en el servidor");
+        R(@"The database user (\S+) does not exist", "El usuario de base de datos $1 no existe en el servidor");
+        R(@"The script (\S+) failed; the ones before it were applied", "El script $1 falló; los anteriores ya se aplicaron");
 
         // ---- warnings
         R(@"ASP\.NET Core runtime (\d+) is not installed\. Install it before the first deploy: (.+)", "El runtime de ASP.NET Core $1 no está instalado. Instálalo antes de la primera subida: $2");
@@ -132,7 +147,34 @@ public static class RemoteText
         R(@"Not enough disk space \(need about (\d+) MB, (\d+) MB free\)", "No hay espacio suficiente en disco (hacen falta unos $1 MB y hay $2 MB libres)");
         R(@"Port (\d+) is already in use or assigned to another site", "El puerto $1 ya está en uso o asignado a otro sitio");
         R(@"The service '(.+)' already exists\. Deploy to it, or provision again with overwrite\.", "El servicio «$1» ya existe. Sube a él, o créalo de nuevo reemplazándolo.");
-        R(@"The service '(.+)' does not exist on this server\. Provision it first\.", "El servicio «$1» no existe en este servidor. Aprovisiónalo primero.");
+        R(@"The domain (\S+) is already served by (.+); remove that site or use another domain", "El dominio $1 ya lo atiende otro sitio ($2). Quítalo o usa otro dominio; así no quedarían dos sitios para el mismo nombre.");
+        E("The previous service was stopped; it starts with the next deployment", "El servicio anterior se detuvo; arranca con la próxima subida");
+        R(@"The service has override files in (\S+) that still apply", "El servicio tiene archivos de ajuste en $1 que siguen aplicándose");
+        // ---- sqlite-import
+        E("Backing up the current database", "Guardando una copia de la base de datos actual");
+        E("Installing the database", "Instalando la base de datos");
+        E("Adding the uploaded files", "Añadiendo los archivos subidos");
+        R(@"Going back to the previous database \((.+)\)", "Volviendo a la base de datos anterior ($1)");
+        R(@"Database backup (\S+) saved in (.+)", "Copia $1 de la base de datos guardada en $2");
+        E("There was no database yet; nothing to back up", "Aún no había base de datos; no hay nada que guardar");
+        R(@"Database installed in (.+)", "Base de datos instalada en $1");
+        E("Skipped because the database was not installed", "Omitido porque la base de datos no se instaló");
+        E("Skipped because a step failed", "Omitido porque un paso falló");
+        E("There are no uploaded files to add", "No hay archivos subidos que añadir");
+        R(@"Added (\d+) new file\(s\); (\d+) already on the server were kept", "Se añadieron $1 archivo(s) nuevos; $2 que ya estaban en el servidor se dejaron como estaban");
+        R(@"Import failed: (.+)", "La importación falló: $1");
+        E("The uploaded file is not a SQLite database", "El archivo subido no es una base de datos SQLite");
+        R(@"The uploaded files have an unsafe path: (.+)", "Los archivos subidos traen una ruta no segura: $1");
+        E("The database of the API is not a SQLite file in its data folder", "La base de datos de la API no es un archivo SQLite dentro de su carpeta de datos");
+        E("The uploads folder of the API is not inside its data folder", "La carpeta de archivos subidos de la API no está dentro de su carpeta de datos");
+        E("installing the database failed", "falló la instalación de la base de datos");
+        E("the uploaded files could not be unpacked", "no se pudieron descomprimir los archivos subidos");
+        E("copying the uploaded files failed", "falló la copia de los archivos subidos");
+        R(@"The new database failed \((.+)\)\. The previous database is back and the service is running again\.", "La base de datos nueva falló ($1). La base anterior está de vuelta y el servicio funciona otra vez.");
+        R(@"The new database failed \((.+)\) AND restoring the previous one failed\. The backup is in (.+)", "La base de datos nueva falló ($1) y restaurar la anterior también. La copia está en $2");
+        R(@"The domain changes from (\S+) to (\S+)", "El dominio cambia de $1 a $2");
+        E("The HTTPS site of the old domain was kept aside", "El sitio HTTPS del dominio anterior se dejó aparte");
+        R(@"The service '(.+)' does not exist on this server\. Provision it first\.","El servicio «$1» no existe en este servidor. Aprovisiónalo primero.");
         E("The port of the API is not known (ASPNETCORE_URLS is not in its settings).", "No sé en qué puerto corre la API (falta ASPNETCORE_URLS en su configuración)");
         R(@"Using (\S+)", "Uso $1 (es el servidor web que está en marcha)");
         E("There is no backup to go back to", "No hay una copia a la que volver");

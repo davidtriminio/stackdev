@@ -15,7 +15,7 @@ app.Configure(c =>
     c.AddCommand<CheckCommand>("check").WithDescription("Tests y análisis de todo el proyecto (código de salida distinto de 0 si algo falla).");
     c.AddCommand<ApiCommand>("api").WithDescription("API: start, stop, restart, test, build, open, logs, logs-tab.");
     c.AddCommand<WebCommand>("web").WithDescription("Web: start, stop, test, build, open, install, logs, logs-tab.");
-    c.AddCommand<DbCommand>("db").WithDescription("Postgres: start, stop, psql, logs, backup, restore [--archivo], recreate.");
+    c.AddCommand<DbCommand>("db").WithDescription("Postgres: start, stop, psql, logs, backup, restore [[--archivo]], recreate. Servidor: import-sqlite [[--base RUTA]] [[--si]] (lleva tu base SQLite y tus uploads).");
     c.AddCommand<EmuCommand>("emu").WithDescription("Emulador: start [--avd X] [--cold], stop, switch, kill, cold.");
     c.AddCommand<AppCommand>("app").WithDescription("Flutter: run, stop, analyze, test, format, gen, pub-get, clean, mode.");
     c.AddCommand<RunCommand>("run").WithDescription("Ejecuta un comando en una carpeta: stackdev run \"dotnet ef migrations list\" --in api");
