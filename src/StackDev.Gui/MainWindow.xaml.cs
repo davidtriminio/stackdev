@@ -587,6 +587,16 @@ public partial class MainWindow : Window
                 _actionButtons.Add(b);
             }
 
+            // A web with several interfaces (admin and public site): one button to open each, ready from the card.
+            if (section == "WEB" && _s.Ctx.WebUis.Count > 1)
+                foreach (var ui in _s.Ctx.WebUis)
+                {
+                    var target = ui;
+                    var open = new Button { Content = Icons.WithGlyph(Icons.ActionGlyph("open"), $"Abrir {ui.Name}"), Style = (Style)FindResource("BtnChip"), ToolTip = ui.Url };
+                    open.Click += (_, _) => _s?.Executor.OpenBrowser(target.Url);
+                    buttons.Children.Add(open);
+                }
+
             var content = new StackPanel();
             content.Children.Add(header);
             content.Children.Add(detail);

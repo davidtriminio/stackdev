@@ -7,6 +7,9 @@ public enum ProjectComponent { Postgres, Api, Web, Mobile }
 /// <summary>An interface of the web part with the address it opens at.</summary>
 public sealed record WebUi(string Name, string Url);
 
+/// <summary>An interface of the web part that is started by its own command, in its own folder.</summary>
+public sealed record WebProcess(string Key, string Name, string Folder, string Start, string? Install, string Url);
+
 /// <summary>Project root + its configuration: folders, ports and environment variables already resolved.</summary>
 public sealed class ProjectContext
 {
@@ -95,6 +98,29 @@ public sealed class ProjectContext
                 // two entries on the same address are one interface
                 if (list.Any(u => PortFromUrl(u.Url) == PortFromUrl(app.Url))) continue;
                 list.Add(new WebUi(name, app.Url!));
+            }
+            return list;
+        }
+    }
+
+    /// <summary>
+    /// The interfaces that have a start command of their own (<c>web.apps[].start</c>): stackdev launches each one apart from the
+    /// web's main command. The key ("web-1", "web-2"...) follows the position in the list, so it names its log and process.
+    /// </summary>
+    public IReadOnlyList<WebProcess> WebProcesses
+    {
+        get
+        {
+            var list = new List<WebProcess>();
+            var apps = Config.Web?.Apps;
+            if (apps is null) return list;
+            for (var i = 0; i < apps.Count; i++)
+            {
+                var a = apps[i];
+                if (string.IsNullOrWhiteSpace(a.Start) || PortFromUrl(a.Url) <= 0) continue;
+                var name = string.IsNullOrWhiteSpace(a.Name) ? $"Web {i + 2}" : a.Name.Trim();
+                list.Add(new WebProcess($"web-{i + 1}", name, Paths.Resolve(Root, string.IsNullOrWhiteSpace(a.Folder) ? Config.Web!.Folder : a.Folder),
+                    a.Start!, a.Install, a.Url!));
             }
             return list;
         }

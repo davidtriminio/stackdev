@@ -37,7 +37,6 @@ public static class Detector
         var tasks = new List<TaskConfig>();
 
         var api = DetectApi(root, files, tasks, findings, out var usesNpgsql, out var nameConnection);
-        var web = DetectWeb(root, files, findings);
         var mobile = DetectMobile(root, files, tasks, findings);
 
         // Other languages and frameworks come from data (profiles); .NET, Angular and Flutter keep their dedicated detection.
@@ -46,11 +45,8 @@ public static class Detector
             api = ProfileDetector.BuildApi(root, apiHit, tasks);
             findings.Add($"API ({apiHit.Profile.Title}):  {api.Folder}  ->  {api.Url}");
         }
-        if (web is null && ProfileDetector.Find(files, profiles, "web") is { } webHit)
-        {
-            web = ProfileDetector.BuildWeb(root, webHit, tasks);
-            findings.Add($"Web ({webHit.Profile.Title}):  {web.Folder}  ->  {web.Url}  ({PackageManager(root, webHit.Folder)})");
-        }
+        // Angular and the web profiles together: a project may have an admin panel next to its public site.
+        var web = DetectWebs(root, files, profiles, tasks, findings, ProjectContext.PortFromUrl(api?.Url));
 
         if (api is null && web is null && mobile is null)
             findings.Add("No reconocí ninguna API, web ni app Flutter en esta carpeta.");
@@ -200,21 +196,93 @@ public static class Detector
 
     // ------------------------------------------------------------------ Web
 
-    private static WebConfig? DetectWeb(string root, List<string> files, List<string> findings)
-    {
-        var pkgs = files
-            .Where(f => Path.GetFileName(f).Equals("package.json", StringComparison.OrdinalIgnoreCase))
-            .Where(f => Regex.IsMatch(FileTree.Read(f), "\"@angular/core\"", Ci))
-            .OrderBy(f => f.Length).ThenBy(f => f, StringComparer.Ordinal)
-            .ToList();
-        if (pkgs.Count == 0) return null;
+    /// <summary>One frontend found in a folder; <see cref="Build"/> makes its configuration (and adds the profile's tasks to the list it is given).</summary>
+    private sealed record WebCandidate(string Dir, string Label, int Source, Func<List<TaskConfig>, WebConfig> Build);
 
-        var dirWeb = Path.GetDirectoryName(pkgs[0])!;
+    /// <summary>"admin", "administracion", "backoffice", "panel"... in the folder name.</summary>
+    internal static bool LooksLikeAdmin(string folder) =>
+        Regex.IsMatch(Paths.FolderName(folder), "admin|backoffice|back-office|dashboard|panel|cms", Ci);
+
+    private static string Titled(string folder)
+    {
+        var leaf = Paths.FolderName(folder);
+        if (LooksLikeAdmin(folder)) return "Administración";
+        leaf = Regex.Replace(leaf, "[-_.]+", " ").Trim();
+        return leaf.Length == 0 ? "Web" : char.ToUpperInvariant(leaf[0]) + leaf[1..];
+    }
+
+    /// <summary>
+    /// The web part: the public site (or the only frontend) and, when the project has more than one, the others as
+    /// <c>web.apps</c> with their own folder and start command. Each extra gets a free port of its own.
+    /// </summary>
+    private static WebConfig? DetectWebs(string root, List<string> files, ProfileCatalog profiles, List<TaskConfig> tasks,
+        List<string> findings, int apiPort)
+    {
+        var found = new List<WebCandidate>();
+        foreach (var pkg in files
+                     .Where(f => Path.GetFileName(f).Equals("package.json", StringComparison.OrdinalIgnoreCase))
+                     .Where(f => Regex.IsMatch(FileTree.Read(f), "\"@angular/core\"", Ci)))
+        {
+            var p = pkg;
+            found.Add(new(Path.GetDirectoryName(p)!, "Angular", 0, _ => AngularWeb(root, p)));
+        }
+        foreach (var hit in ProfileDetector.FindAll(files, profiles, "web"))
+        {
+            if (found.Any(f => string.Equals(f.Dir, hit.Folder, StringComparison.OrdinalIgnoreCase))) continue;
+            var h = hit;
+            found.Add(new(h.Folder, h.Profile.Title, 1, t => ProfileDetector.BuildWeb(root, h, t)));
+        }
+        // A frontend inside another one's folder is part of it, not a second site.
+        found = found.Where(a => !found.Any(b => a != b && Paths.IsSameOrSubfolder(b.Dir, a.Dir))).ToList();
+        if (found.Count == 0) return null;
+
+        var ordered = found
+            .OrderBy(c => LooksLikeAdmin(c.Dir) ? 1 : 0).ThenBy(c => c.Source).ThenBy(c => c.Dir.Length).ThenBy(c => c.Dir, StringComparer.Ordinal)
+            .ToList();
+
+        var main = ordered[0];
+        var web = main.Build(tasks);
+        findings.Add($"Web ({main.Label}):{(main.Source == 0 ? "   " : "  ")}{web.Folder}  ->  {web.Url}  ({PackageManager(root, main.Dir)})");
+        if (ordered.Count == 1) return web;
+
+        var used = new HashSet<int> { ProjectContext.PortFromUrl(web.Url) };
+        if (apiPort > 0) used.Add(apiPort);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        web.Name = ordered.Skip(1).Any(c => LooksLikeAdmin(c.Dir)) && !LooksLikeAdmin(main.Dir) ? "Usuario" : Titled(main.Dir);
+        names.Add(web.Name);
+        web.Apps = new List<WebAppConfig>();
+
+        foreach (var extra in ordered.Skip(1))
+        {
+            var cfg = extra.Build(new List<TaskConfig>());   // its tasks are not added: they would repeat the main one's names
+            var port = ProjectContext.PortFromUrl(cfg.Url);
+            var start = cfg.Start ?? "";
+            if (port <= 0 || used.Contains(port))
+            {
+                var wanted = port > 0 ? port : 4200;
+                while (used.Contains(wanted)) wanted++;
+                cfg.Url = port > 0 ? Regex.Replace(cfg.Url!, @"(://[^/:]+):\d+", $"$1:{wanted}") : $"http://localhost:{wanted}";
+                if (start.Length > 0) start = Services.ServiceManager.AppendArg(start, $"--port {wanted}");
+                port = wanted;
+            }
+            used.Add(port);
+
+            var name = Titled(extra.Dir);
+            for (var n = 2; !names.Add(name); n++) name = $"{Titled(extra.Dir)} {n}";
+            web.Apps.Add(new WebAppConfig { Name = name, Url = cfg.Url, Folder = cfg.Folder, Start = start, Install = cfg.Install });
+            findings.Add($"Web ({extra.Label}) más:  {name}:  {cfg.Folder}  ->  {cfg.Url}");
+        }
+        return web;
+    }
+
+    private static WebConfig AngularWeb(string root, string pkg)
+    {
+        var dirWeb = Path.GetDirectoryName(pkg)!;
         var pm = PackageManager(root, dirWeb);
         var port = 4200;
         var m = Regex.Match(FileTree.Read(Path.Combine(dirWeb, "angular.json")), "\"port\"\\s*:\\s*(\\d+)");
         if (m.Success) port = int.Parse(m.Groups[1].Value);
-        m = Regex.Match(FileTree.Read(pkgs[0]), "\"start\"\\s*:\\s*\"[^\"]*--port[= ](\\d+)");
+        m = Regex.Match(FileTree.Read(pkg), "\"start\"\\s*:\\s*\"[^\"]*--port[= ](\\d+)");
         if (m.Success) port = int.Parse(m.Groups[1].Value);
 
         var (start, test, build, install) = pm switch
@@ -232,7 +300,6 @@ public static class Detector
             Build = build,
             Install = install,
         };
-        findings.Add($"Web (Angular):   {web.Folder}  ->  {web.Url}  ({pm})");
         return web;
     }
 

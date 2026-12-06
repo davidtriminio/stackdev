@@ -104,6 +104,12 @@ public sealed class WebAppConfig : ConfigSection
 {
     [JsonPropertyName("name")] public string? Name { get; set; }
     [JsonPropertyName("url")] public string? Url { get; set; }
+    /// <summary>Folder (relative to the project) when this interface lives apart from the web's. Empty: the web's own folder.</summary>
+    [JsonPropertyName("folder")] public string? Folder { get; set; }
+    /// <summary>Command that starts only this interface. Empty: the web's start command already brings it up.</summary>
+    [JsonPropertyName("start")] public string? Start { get; set; }
+    /// <summary>Installs its dependencies (offered when its <c>node_modules</c> is missing).</summary>
+    [JsonPropertyName("install")] public string? Install { get; set; }
 }
 
 public sealed class MobileConfig : ConfigSection
