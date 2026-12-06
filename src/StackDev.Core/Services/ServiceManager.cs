@@ -50,9 +50,13 @@ public sealed class ServiceManager
         var key = KeyOf(c);
         var url = _s.Ctx.Url(c);
         var live = Registry.Live(key);
-        if (Ports.IsListening(_s.Ctx.Port(c))) return new(ServiceCode.Running, "CORRIENDO", url, live?.Id);
+        var (up, total) = ListeningPorts(c);
+        // A web with several interfaces is running when all of them answer; one that was started elsewhere counts by its main port.
+        if (total > 0 && (up == total || (live is null && Ports.IsListening(_s.Ctx.Port(c)))))
+            return new(ServiceCode.Running, "CORRIENDO", url, live?.Id);
         if (live is not null)
         {
+            if (up > 0) return new(ServiceCode.Starting, $"ARRANCANDO ({up} de {total} interfaces)", url, live.Id);
             if (PendingPrompt(key) is { } question) return new(ServiceCode.WaitingInput, "ESPERA TU RESPUESTA", url, live.Id, question);
             return new(ServiceCode.Starting, "ARRANCANDO", url, live.Id);
         }
@@ -60,6 +64,14 @@ public sealed class ServiceManager
         if (code is not null && code != "0")
             return new(ServiceCode.Error, $"TERMINÓ (código {code}): revisa el log");
         return new(ServiceCode.Stopped, "DETENIDA");
+    }
+
+    /// <summary>How many of the component's ports are listening, and how many it has (the web may have one per interface).</summary>
+    private (int Up, int Total) ListeningPorts(ProjectComponent c)
+    {
+        var ports = c == ProjectComponent.Web ? _s.Ctx.WebPorts.ToList() : new List<int> { _s.Ctx.Port(c) };
+        ports.RemoveAll(p => p <= 0);
+        return (ports.Count(Ports.IsListening), ports.Count);
     }
 
     // What a program prints when it stops to ask something: "(Y/n)", "[y/N]", "Proceed?", "Press any key", an inquirer-style "? question".
@@ -138,7 +150,8 @@ public sealed class ServiceManager
     {
         var port = _s.Ctx.Port(c);
         if (port <= 0) return "no tiene una url válida en la configuración";
-        if (Ports.IsListening(port)) return "OK";
+        var (up, total) = ListeningPorts(c);
+        if (up == total) return "OK";
         var key = KeyOf(c);
         if (Registry.Live(key) is not null) return "";
         var code = ReadMark(key);
@@ -400,9 +413,31 @@ public sealed class ServiceManager
         if (c == ProjectComponent.Api) StartApi(); else StartWeb();
     }
 
+    /// <summary>
+    /// Asks which interface of a web with several (admin, public site...) to open: one of them or all. Without a person to ask,
+    /// or with a single interface, nothing is asked and the main one is opened. Returns true if something was opened.
+    /// </summary>
+    public bool OfferOpenWeb()
+    {
+        var uis = _s.Ctx.WebUis;
+        if (uis.Count < 2 || !_s.Ui.Interactive) return false;
+        var options = uis.Select(u => $"{u.Name}    {u.Url}").Append("Abrir todas").Append("Ninguna por ahora").ToList();
+        var pick = _s.Ui.Choose("La web tiene varias interfaces.\n¿Cuál abro?", options, 0);
+        if (pick < 0 || pick >= uis.Count + 1) return false;
+        foreach (var ui in pick == uis.Count ? uis : new[] { uis[pick] }) _s.Executor.OpenBrowser(ui.Url);
+        return true;
+    }
+
     public void OpenInBrowser(ProjectComponent c)
     {
         if (!_s.AssertComp(c)) return;
+        if (c == ProjectComponent.Web && _s.Ctx.WebUis.Count > 1)
+        {
+            var (up, total) = ListeningPorts(c);
+            if (up < total) _s.Ui.Write($"Ojo: a la web le faltan interfaces por arrancar ({up} de {total}).", Level.Warning);
+            if (OfferOpenWeb()) return;
+            if (_s.Ui.Interactive) return;   // the user chose "none"
+        }
         var url = _s.Ctx.UrlToOpen(c);
         if (url is null) return;
         if (!Ports.IsListening(_s.Ctx.Port(c))) _s.Ui.Write($"Ojo: {Session.Names[c]} no está corriendo.", Level.Warning);

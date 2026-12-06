@@ -104,6 +104,7 @@ Sin ruta abre la carpeta actual si parece un proyecto, o el último usado, o mue
 
 ## Puertos, teléfonos y proyectos movidos
 
+- **Varias interfaces web** (por ejemplo administración y sitio público). Deja un solo comando de inicio que levante las dos y lista las demás en `web.apps` (`{ "name": "Administración", "url": "http://localhost:4201" }`; `web.name` nombra la principal). La web cuenta como «corriendo» solo cuando todas responden, *Levantar todo* pregunta cuál abrir (una, todas o ninguna) y el botón del navegador del encabezado lista cada una. Los puertos de las interfaces extra no se revisan antes de iniciar, solo el principal.
 - **Puerto ocupado.** Antes de iniciar la API o la web se revisa su puerto. Si lo tiene otro proceso, un contenedor, otro proyecto o una reserva de Windows, te dice quién y eliges: el siguiente puerto libre (se guarda en la configuración), uno que escribas, cerrar el proceso o usarlo tal cual. `dotnet run` y el servidor de la web siguen el puerto elegido. Si el proxy de la web apunta a otro puerto de la API, se arranca con una copia temporal guardada en `%APPDATA%\stackdev\proxy\`; tus archivos no se tocan.
 - **Servicios que hacen una pregunta.** La API y la web corren ocultas y no pueden contestar, por ejemplo, el *«¿borrar node_modules? (Y/n)»* de pnpm. La tarjeta pasa a *ESPERA TU RESPUESTA*, muestra la pregunta y ofrece seguir en una terminal.
 - **App móvil.** Al ejecutarla pregunta con qué API habla: la de este PC, la de tu servidor (`deployment.domain`) o una dirección escrita. Si ya pones `API_BASE_URL` en `mobile.argsRun` no pregunta.
@@ -123,7 +124,7 @@ Va en la raíz de cada proyecto; hay un ejemplo completo en [`examples/dev-menu.
 | `name` | Nombre del proyecto |
 | `postgres` | `container`, `image`, `port`, `user`, `password`, `database`, `volume` (vacío = sin volumen con nombre) |
 | `api` | `folder`, `url`, `open` (ruta que se abre en el navegador, p. ej. `/scalar`), `env`, `start`, `test`, `build` |
-| `web` | `folder`, `url`, `start`, `test`, `build`, `install` |
+| `web` | `folder`, `url`, `start`, `test`, `build`, `install`, `name`, `apps` (otras interfaces: `[{ "name": "Administración", "url": "http://localhost:4201" }]`) |
 | `mobile` | `folder`, `androidSdk`, `avd`, `argsRun`, `parse`, `test`, `format`, `generate` |
 | `startAll` | Orden de "levantar todo": `postgres`, `api`, `web`, `emulador` |
 | `tasks` | Lista de `{ name, folder, command }` |

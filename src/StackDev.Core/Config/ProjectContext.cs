@@ -4,6 +4,9 @@ namespace StackDev.Core.Config;
 
 public enum ProjectComponent { Postgres, Api, Web, Mobile }
 
+/// <summary>An interface of the web part with the address it opens at.</summary>
+public sealed record WebUi(string Name, string Url);
+
 /// <summary>Project root + its configuration: folders, ports and environment variables already resolved.</summary>
 public sealed class ProjectContext
 {
@@ -71,6 +74,34 @@ public sealed class ProjectContext
         if (string.IsNullOrEmpty(url)) return null;
         return c == ProjectComponent.Api ? url.TrimEnd('/') + (Config.Api?.Open ?? "") : url;
     }
+
+    /// <summary>
+    /// Every interface the web part serves: <c>web.url</c> first, then each of <c>web.apps</c> that has a valid address.
+    /// A project with an admin panel and a public site has two; most have one.
+    /// </summary>
+    public IReadOnlyList<WebUi> WebUis
+    {
+        get
+        {
+            var web = Config.Web;
+            if (web is null) return Array.Empty<WebUi>();
+            var list = new List<WebUi>();
+            if (!string.IsNullOrWhiteSpace(web.Url))
+                list.Add(new WebUi(string.IsNullOrWhiteSpace(web.Name) ? "Web" : web.Name.Trim(), web.Url));
+            foreach (var app in web.Apps ?? new List<WebAppConfig>())
+            {
+                if (PortFromUrl(app.Url) <= 0) continue;
+                var name = string.IsNullOrWhiteSpace(app.Name) ? $"Web {list.Count + 1}" : app.Name.Trim();
+                // two entries on the same address are one interface
+                if (list.Any(u => PortFromUrl(u.Url) == PortFromUrl(app.Url))) continue;
+                list.Add(new WebUi(name, app.Url!));
+            }
+            return list;
+        }
+    }
+
+    /// <summary>Ports the web part listens on: the main one and the ones of its other interfaces.</summary>
+    public IReadOnlyList<int> WebPorts => WebUis.Select(u => PortFromUrl(u.Url)).Where(p => p > 0).ToList();
 
     /// <summary>What "start all" does; if the file does not define it, the usual order.</summary>
     public IReadOnlyList<string> StartAll =>

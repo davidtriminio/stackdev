@@ -1252,17 +1252,23 @@ public partial class MainWindow : Window
         if (_s is null) return;
         var s = _s;
         var items = new List<(string Text, Action Operation)>();
-        var openable = new List<ProjectComponent>();
-        foreach (var (comp, name) in new[] { (ProjectComponent.Web, "Web"), (ProjectComponent.Api, "API") })
+        var openers = new List<Action>();
+        foreach (var ui in s.Ctx.WebUis)
         {
-            if (!s.Ctx.Has(comp) || s.Ctx.UrlToOpen(comp) is not { } url) continue;
-            var c = comp;
-            openable.Add(c);
-            items.Add(($"{name}    {url}", () => s.Services.OpenInBrowser(c)));
+            var target = ui;
+            Action open = () => s.Executor.OpenBrowser(target.Url);
+            openers.Add(open);
+            items.Add(($"{ui.Name}    {ui.Url}", open));
+        }
+        if (s.Ctx.Has(ProjectComponent.Api) && s.Ctx.UrlToOpen(ProjectComponent.Api) is { } apiUrl)
+        {
+            Action open = () => s.Services.OpenInBrowser(ProjectComponent.Api);
+            openers.Add(open);
+            items.Add(($"API    {apiUrl}", open));
         }
         if (items.Count == 0) { _ui.Write("Este proyecto no tiene una URL de web o API para abrir.", Level.Warning); return; }
         if (items.Count == 1) { items[0].Operation(); return; }
-        items.Add(("Abrir las dos", () => { foreach (var c2 in openable) s.Services.OpenInBrowser(c2); }));
+        items.Add((items.Count == 2 ? "Abrir las dos" : "Abrir todas", () => { foreach (var o in openers) o(); }));
         ShowMenu(BtnBrowser, items);
     }
 

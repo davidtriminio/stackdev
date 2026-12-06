@@ -40,7 +40,9 @@ public sealed class StartAllOrchestrator
                     : _s.Services.TestReady(c == "api" ? ProjectComponent.Api : ProjectComponent.Web);
                 if (res == "OK")
                 {
-                    var det = c == "emulador" ? $"{_s.Avd} ({pending[c].Serial})" : _s.Ctx.Url(c == "api" ? ProjectComponent.Api : ProjectComponent.Web);
+                    var det = c == "emulador" ? $"{_s.Avd} ({pending[c].Serial})"
+                        : c == "web" && _s.Ctx.WebUis.Count > 1 ? string.Join(", ", _s.Ctx.WebUis.Select(u => $"{u.Name} {u.Url}"))
+                        : _s.Ctx.Url(c == "api" ? ProjectComponent.Api : ProjectComponent.Web);
                     _s.Ui.Write("");
                     _s.Ui.Write($"  {Name(c)} listo: {det}", Level.Ok);
                     if (c == "emulador") _s.Conditions.AfterStartup();
@@ -124,6 +126,8 @@ public sealed class StartAllOrchestrator
             }
         }
         if (wait.Count > 0 && !Wait(wait)) ok = false;
+        // With more than one interface (admin and public site) everything is up: ask which one to open.
+        if (ok && wait.Contains("web")) _s.Services.OfferOpenWeb();
         return ok;
     }
 
