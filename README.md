@@ -21,6 +21,7 @@ It started as a PowerShell menu for a **.NET API + Angular web + Flutter app + P
 - A command-line version (`stackdev up`, `stackdev api start`, …) for scripts, with proper exit codes.
 
 **Deploy to your own server** (SSH, nothing to install on the server)
+- **Update API**: the short way once the API is up. One question, then the new code goes up (swapped in, health-checked, rolled back by itself if it does not start) and, only if you tick it, your local SQLite database and files. No server review or settings check. *Upload API* stays for a first upload or when settings are missing.
 - **Upload API**: publishes the project, refuses development files and secrets, uploads a checksummed package, keeps a backup, swaps it in, waits until the service is healthy and rolls back by itself if it is not. A build the server already runs is not uploaded again.
 - **Create an API**: user, folders, `.env` with generated secrets, systemd service, Apache or Nginx site, firewall and HTTPS certificate. Installs what is missing (runtime, web server, PostgreSQL) and creates one database and user per API.
 - **Try before replacing**: the new version is started on a spare port with the real settings; missing settings are found and fixed before anything changes.
