@@ -150,6 +150,7 @@ Sección **Servidor** de la ventana. Todo corre por SSH desde tu PC y no depende
 | Acción | Qué hace |
 |---|---|
 | **Verificar y probar** | La primera vez muestra la huella SSH del servidor para que la compares; desde ahí solo se conecta si coincide (`known_hosts` propio, `StrictHostKeyChecking=yes`). |
+| **Actualizar API** | El camino corto cuando la API ya está arriba: una sola pregunta y sube el código nuevo (el servidor lo cambia, comprueba que arranque y vuelve a la anterior si no). Solo si lo marcas, lleva también tu base SQLite y tus archivos (pide escribir el nombre del servicio). No revisa el servidor ni las variables: para eso está «Subir API». |
 | **Subir API** | Publica el proyecto web que detecta en la solución, revisa que no lleve archivos sensibles (`.env`, `appsettings.Development.json`, `.pdb`, claves, bases locales), pide confirmación escribiendo el nombre del servicio, sube un paquete con SHA-256, guarda una copia de la versión actual, reemplaza, espera a que el servicio esté sano y, si no lo está, vuelve solo a la versión anterior. |
 | **Crear API nueva** | Crea usuario, carpetas, `.env` con secretos generados, servicio systemd, sitio de Apache o Nginx, firewall, SELinux y certificado HTTPS. |
 | **Variables (.env)** | Edita el `.env` del servidor con los secretos ocultos; guarda copia y, si el servicio no arranca con los valores nuevos, restaura el anterior. |

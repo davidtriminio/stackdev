@@ -4,6 +4,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+- "Actualizar API" in the server card: the short way to a new version once the API is up. One question, then the code is uploaded (swapped in, health-checked, rolled back by itself if it does not start) and, only if ticked, the local SQLite database and files. It skips the server review, the settings check and the diagnosis; "Subir API" stays for a first upload or when settings are missing.
+
 ## [0.4.0] - 2026-12-05
 
 ### Added
