@@ -4,6 +4,14 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-07
+
+### Added
+- "Actualizar API" in the server card: the short way to a new version once the API is up. One question, then the code is uploaded (swapped in, health-checked, rolled back by itself if it does not start) and, only if ticked, the local SQLite database and files. It skips the server review, the settings check and the diagnosis; "Subir API" stays for a first upload or when settings are missing.
+
+### Fixed
+- Several web interfaces are also found when they are applications of one Angular workspace (one `package.json` and `angular.json` with `ng serve <name>`), not only when they live in separate folders. Each gets its own `ng serve` command and the port its `angular.json` fixes; libraries are ignored. "Buscar más interfaces" recognises them even if the main web was set up with `pnpm start`.
+
 ## [0.4.0] - 2026-12-05
 
 ### Added

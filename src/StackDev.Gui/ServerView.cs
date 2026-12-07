@@ -222,6 +222,8 @@ public sealed class ServerView : ScrollViewer
         var running = _state is { Active: true, Problem: null };
         buttons.Children.Add(Button(running ? "Comprobar y reiniciar" : "Comprobar y poner en marcha",
             () => _ = LaunchAsync(sv, depl, running ? LaunchMode.Restart : LaunchMode.Start), primary: true));
+        // «Actualizar»: the short way once it is up. «Subir API»: the full one (checks the server and the settings first).
+        buttons.Children.Add(Button("Actualizar API", () => _ = UpdateApiAsync(sv, depl)));
         buttons.Children.Add(Button("Subir API", () => _ = DeployApiAsync(sv, depl)));
         buttons.Children.Add(Button("Direcciones y pruebas", ShowAddresses));
         buttons.Children.Add(Button("Logs en vivo", () => _terminal($"logs {svc}", Ssh.TerminalLine(sv, $"sudo journalctl -u {svc} -f -n 100 --no-pager"))));
@@ -637,6 +639,119 @@ public sealed class ServerView : ScrollViewer
 
     private Task DeployAgainAsync(Server sv, DeploymentConfig depl) => LaunchAsync(sv, depl, LaunchMode.Deploy, force: true);
 
+    /// <summary>Finds the project's API and writes down its project and dll the first time. Null (after saying why) when there is none.</summary>
+    private DeployRequest? PrepareDeploy(Session s, Server sv, DeploymentConfig depl, bool force)
+    {
+        var api = PickApi(s, depl.Project);
+        if (api is null)
+        {
+            Dialogs.Confirm(_owner, "No encontré un proyecto web (ASP.NET Core) en esta carpeta. Abre la carpeta del proyecto que contiene la API.", true);
+            return null;
+        }
+        var project = Paths.Relative(s.Root, api.ProjectPath);
+        var dll = string.IsNullOrEmpty(depl.Dll) ? api.Dll : depl.Dll!;
+        if (depl.Project != project || string.IsNullOrEmpty(depl.Dll))
+        {
+            depl.Project = project;
+            depl.Dll = dll;
+            _saveDeployment(depl);
+        }
+        return new DeployRequest { Server = sv, Project = api.ProjectPath, Service = depl.Service!, Dll = dll, Domain = depl.Domain, Force = force };
+    }
+
+    /// <summary>What «Actualizar API» did: the update as a whole, and the database import when it was asked for.</summary>
+    private sealed record UpdateOutcome(bool Ok, string Message, SqliteImportOutcome? Data = null);
+
+    /// <summary>
+    /// The short way to a new version: one question, then the code goes up (the server swaps it in, waits until it is healthy and goes back
+    /// by itself if not) and, only if asked, the local SQLite database and files. No server review, no settings check, no diagnosis:
+    /// «Subir API» is still there for a first upload or when something is missing.
+    /// </summary>
+    private async Task UpdateApiAsync(Server sv, DeploymentConfig depl)
+    {
+        var s = _session();
+        var service = depl.Service ?? "";
+        if (s is null || service.Length == 0) return;
+        if (!IsTrusted(sv) && (await TestAsync(sv) is null || !IsTrusted(sv))) return;
+
+        var req = PrepareDeploy(s, sv, depl, force: false);
+        if (req is null) return;
+
+        var data = !string.IsNullOrEmpty(depl.Project) && ProjectHints.UsesSqlite(Paths.Resolve(s.Root, depl.Project))
+            ? SqliteImportService.Inspect(s.Ctx, depl) : null;
+        var withData = UpdateDialogs.Choose(_owner, service, sv.Name, offerDatabase: data is { Problem: null });
+        if (withData is null) return;
+
+        SqliteAnalysis? analysis = null;
+        try
+        {
+            if (withData == true)
+            {
+                var found = data!.Databases.Where(d => d.Exists).ToList();
+                var source = found.Count == 1 ? found[0] : SqliteDialogs.PickDatabase(_owner, data.Databases);
+                if (source is null) return;
+                _log("Haciendo una copia temporal de tu base (la original no se toca)…", Level.Info);
+                try { analysis = await Task.Run(() => SqliteImport.Analyze(source.Path, data.Rewriter!)); }
+                catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+                {
+                    _log("✘ No pude leer la base: " + ex.Message, Level.Error);
+                    Dialogs.Info(_owner, "No pude leer la base local:\n" + ex.Message);
+                    return;
+                }
+                var lines = SqliteImportService.Summary(source, analysis, data.Uploads, service, sv.Name, depl.Domain ?? "");
+                if (!SqliteDialogs.Confirm(_owner, lines, service)) { _log("Actualización cancelada; la copia temporal se borró.", Level.Info); return; }
+            }
+
+            _log($"Actualizando {service} en {sv.Name}…", Level.Info);
+            var outcome = OperationWindow.Run(_owner, $"Actualizar {service}", canCancel: false,
+                (win, report, ct) => RunUpdate(sv, depl, req, analysis, data?.Uploads, win, report, ct),
+                r => (r.Ok, r.Message));
+            if (outcome is null) return;
+            _log(outcome.Message, outcome.Ok ? Level.Ok : Level.Error);
+            if (outcome.Data is not null) SqliteDialogs.Result(_owner, outcome.Data);
+        }
+        finally { analysis?.Dispose(); }
+        _state = null;
+        await QueryStatusAsync(force: true);
+    }
+
+    private static UpdateOutcome RunUpdate(Server sv, DeploymentConfig depl, DeployRequest req, SqliteAnalysis? analysis, UploadsPlan? uploads,
+        Window win, Action<ProgressEvent> report, CancellationToken ct)
+    {
+        var service = req.Service;
+        var parts = new List<string>();
+
+        report(new ProgressEvent("Código", $"Subiendo el código de {service}…", Level.Info, -1));
+        var code = DeployService.Deploy(req, new DeployDialogs.QuickDecisions(win), report, ct);
+        if (code.Outcome == DeployOutcome.AlreadyDeployed) parts.Add("El código ya estaba al día.");
+        else if (code.Ok) parts.Add("Código nuevo en marcha.");
+        else
+        {
+            var hint = code.Missing is { Count: > 0 } m
+                ? $"\n\nFaltan variables ({string.Join(", ", m)}). Usa «Subir API»: las completa."
+                : "";
+            return new(false, code.Message + hint);
+        }
+
+        SqliteImportOutcome? db = null;
+        if (analysis is not null)
+        {
+            report(new ProgressEvent("Datos", "Llevando tu base y tus archivos…", Level.Info, -1));
+            db = SqliteImportService.Run(sv, service, req.Dll, analysis, uploads, report, ct);
+            if (!db.Ok) return new(false, (parts.Count > 0 ? parts[0] + " " : "") + "La base no se importó: " + db.Message, db);
+            parts.Add("Base y archivos importados.");
+        }
+
+        try
+        {
+            var st = ServerService.State(sv, service, depl.Domain);
+            if (st.Problem is not null) parts.Add("⚠ " + st.Problem);
+            else parts.Add($"Servicio {st.State}" + (st.Http is int http ? $", HTTPS respondió {http}." : "."));
+        }
+        catch (ArgumentException) { }
+        return new(true, string.Join(" ", parts), db);
+    }
+
     /// <summary>
     /// Check, fix and start (or upload) in one window: the steps, the log and every question appear together while the screen behind is blurred.
     /// </summary>
@@ -650,21 +765,9 @@ public sealed class ServerView : ScrollViewer
         DeployRequest? req = null;
         if (mode == LaunchMode.Deploy)
         {
-            var api = PickApi(s, depl.Project);
-            if (api is null)
-            {
-                Dialogs.Confirm(_owner, "No encontré un proyecto web (ASP.NET Core) en esta carpeta. Abre la carpeta del proyecto que contiene la API.", true);
-                return;
-            }
-            var project = Paths.Relative(s.Root, api.ProjectPath);
-            dll = string.IsNullOrEmpty(depl.Dll) ? api.Dll : depl.Dll!;
-            if (depl.Project != project || string.IsNullOrEmpty(depl.Dll))
-            {
-                depl.Project = project;
-                depl.Dll = dll;
-                _saveDeployment(depl);
-            }
-            req = new DeployRequest { Server = sv, Project = api.ProjectPath, Service = depl.Service!, Dll = dll, Domain = depl.Domain, Force = force };
+            req = PrepareDeploy(s, sv, depl, force);
+            if (req is null) return;
+            dll = req.Dll;
         }
         else if (string.IsNullOrEmpty(dll))
         {

@@ -72,6 +72,19 @@ public static class DeployDialogs
             _owner.Dispatcher.Invoke(() => Dialogs.Confirm(_owner, "La compilación falló. ¿Borro las carpetas bin y obj del proyecto y compilo de nuevo?", true));
     }
 
+    /// <summary>
+    /// For «Actualizar API»: the plan was already agreed in the first window, so it is not asked again. Files that must not be uploaded
+    /// are still stopped on (they can hold secrets), and so is deleting bin/obj.
+    /// </summary>
+    public sealed class QuickDecisions : IDeployDecisions
+    {
+        private readonly GuiDecisions _inner;
+        public QuickDecisions(Window owner) => _inner = new GuiDecisions(owner);
+        public GuardDecision BlockedFiles(IReadOnlyList<GuardFinding> blocked) => _inner.BlockedFiles(blocked);
+        public bool Confirm(DeployPlan plan) => true;
+        public bool CleanAndRetry() => _inner.CleanAndRetry();
+    }
+
     private static GuardDecision AskBlocked(Window owner, IReadOnlyList<GuardFinding> blocked)
     {
         var w = ServerDialogs.Base(owner, "Archivos que no deben subirse", 640);
