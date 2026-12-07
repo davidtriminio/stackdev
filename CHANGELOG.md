@@ -4,6 +4,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+- "Importar datos de mi base local" can now take many tables at once: quick choices «Casi todo» (everything except EF's migration history, pending outbox messages and session/reset tokens), «Todas», «Ninguna» and «Usuarios y clientes», a box per schema, and a counter. The confirmation lists only the tables that hold rows when there are many, with the total.
+
 ## [0.4.1] - 2026-12-07
 
 ### Added

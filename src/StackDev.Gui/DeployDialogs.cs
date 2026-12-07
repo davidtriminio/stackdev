@@ -476,28 +476,99 @@ public static class DeployDialogs
         public UIElement Element = new Grid();
     }
 
-    /// <summary>Lets the user tick which tables of the local database to copy. Returns the chosen ones, or null if cancelled.</summary>
+    /// <summary>
+    /// Lets the user tick which tables of the local database to copy. Quick choices at the top (nearly everything, all, none, the
+    /// users) and a box per schema, so a whole module is one click. Returns the chosen ones, or null if cancelled.
+    /// </summary>
     public static List<string>? PickTables(Window? owner, IReadOnlyList<string> tables, ISet<string> preselected)
     {
-        var w = ServerDialogs.Base(owner, "Tablas que se copian al servidor", 560);
+        var w = ServerDialogs.Base(owner, "Tablas que se copian al servidor", 600);
         w.SizeToContent = SizeToContent.Manual;
-        w.Height = Math.Min(620, SystemParameters.WorkArea.Height - 60);
+        w.Height = Math.Min(700, SystemParameters.WorkArea.Height - 60);
         w.ResizeMode = ResizeMode.CanResize;
 
+        var mono = new FontFamily("Cascadia Mono, Consolas");
         var boxes = new List<CheckBox>();
+        var counter = new TextBlock { Foreground = P("MutedBrush"), FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
         var list = new StackPanel();
-        foreach (var t in tables)
+        var headers = new List<(CheckBox Header, List<CheckBox> Items)>();
+        var updating = false;
+
+        void Refresh()
         {
-            var cb = new CheckBox { Content = t, IsChecked = preselected.Contains(t), Margin = new Thickness(0, 0, 0, 6), Foreground = P("TextBrush"), FontFamily = new FontFamily("Cascadia Mono, Consolas") };
-            boxes.Add(cb);
-            list.Children.Add(cb);
+            updating = true;
+            foreach (var (header, items) in headers)
+            {
+                var on = items.Count(i => i.IsChecked == true);
+                header.IsChecked = on == 0 ? false : on == items.Count ? true : null;
+            }
+            updating = false;
+            counter.Text = $"{boxes.Count(b => b.IsChecked == true)} de {boxes.Count} tablas";
         }
+
+        foreach (var (schema, group) in DataTablePicks.BySchema(tables))
+        {
+            var items = new List<CheckBox>();
+            var header = new CheckBox
+            {
+                Content = (schema.Length == 0 ? "(sin esquema)" : schema) + $"  ({group.Count})", IsThreeState = true, FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 8, 0, 6), Foreground = P("TextBrush"),
+            };
+            header.Click += (_, _) =>
+            {
+                if (updating) return;
+                // a click on a partly ticked box ticks everything (the three-state cycle would land on "partly" again)
+                var tick = items.Any(i => i.IsChecked != true);
+                foreach (var i in items) i.IsChecked = tick;
+                Refresh();
+            };
+            list.Children.Add(header);
+            foreach (var t in group)
+            {
+                var cb = new CheckBox
+                {
+                    Content = t, IsChecked = preselected.Contains(t), Margin = new Thickness(22, 0, 0, 6), Foreground = P("TextBrush"), FontFamily = mono,
+                };
+                cb.Click += (_, _) => Refresh();
+                boxes.Add(cb);
+                items.Add(cb);
+                list.Children.Add(cb);
+            }
+            headers.Add((header, items));
+        }
+
+        void SetOnly(Func<string, bool> pick)
+        {
+            foreach (var b in boxes) b.IsChecked = pick((string)b.Content);
+            Refresh();
+        }
+
+        Button Quick(string text, string tip, Func<string, bool> pick)
+        {
+            var b = ServerDialogs.Button(text, false);
+            b.IsCancel = false;
+            b.ToolTip = tip;
+            b.Margin = new Thickness(0, 0, 8, 0);
+            b.Click += (_, _) => SetOnly(pick);
+            return b;
+        }
+
+        var nearly = DataTablePicks.NearlyAll(tables).ToHashSet();
+        var quick = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+        quick.Children.Add(Quick("Casi todo", "Todas menos el historial de migraciones, los mensajes pendientes (outbox) y los tokens de sesión.", nearly.Contains));
+        quick.Children.Add(Quick("Todas", "Absolutamente todas, también el historial de migraciones y los tokens.", _ => true));
+        quick.Children.Add(Quick("Ninguna", "Quita todas las marcas.", _ => false));
+        if (preselected.Count > 0) quick.Children.Add(Quick("Usuarios y clientes", "Lo mínimo para que se pueda entrar: usuarios, roles, clientes y direcciones.", preselected.Contains));
 
         var root = new Grid { Margin = new Thickness(22) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.Children.Add(Muted("Se copian solo los datos (las tablas ya deben existir en el servidor: aplica antes los scripts SQL). Las filas que ya estén en el servidor no se tocan."));
+        var top = new StackPanel();
+        top.Children.Add(Muted("Se copian solo los datos (las tablas ya deben existir en el servidor: aplica antes los scripts SQL). Las filas que ya estén en el servidor no se tocan."));
+        top.Children.Add(Muted("«Casi todo» deja fuera el historial de migraciones, los mensajes pendientes (outbox) y los tokens de sesión: copiarlos haría que el servidor reenvíe eventos o acepte sesiones de tu equipo."));
+        top.Children.Add(quick);
+        root.Children.Add(top);
         var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 10, 0, 4) };
         Grid.SetRow(scroll, 1);
         root.Children.Add(scroll);
@@ -506,9 +577,12 @@ public static class DeployDialogs
         var cancel = ServerDialogs.Button("Cancelar", false);
         var foot = new StackPanel();
         foot.Children.Add(error);
-        foot.Children.Add(ServerDialogs.ButtonRow(cancel, ok));
+        var row = ServerDialogs.ButtonRow(cancel, ok);
+        foot.Children.Add(counter);
+        foot.Children.Add(row);
         Grid.SetRow(foot, 2);
         root.Children.Add(foot);
+        Refresh();
 
         List<string>? chosen = null;
         ok.Click += (_, _) =>

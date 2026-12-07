@@ -1210,7 +1210,12 @@ public sealed class ServerView : ScrollViewer
 
         _log("Contando las filas de las tablas elegidas…", Level.Info);
         var counts = await Task.Run(() => picked.Select(t => (t, n: s.Postgres.CountRows(t))).ToList());
-        var summary = string.Join("\n", counts.Select(c => $"  · {c.t}  —  {(c.n is long n ? n + " filas" : "?")}"));
+        // with many tables only the ones that hold rows are listed; the empty ones are counted
+        var empty = counts.Count(c => c.n == 0);
+        var shown = counts.Count > 12 ? counts.Where(c => c.n != 0).ToList() : counts;
+        var summary = string.Join("\n", shown.Select(c => $"  · {c.t}  —  {(c.n is long n ? n + " filas" : "?")}"))
+            + (shown.Count < counts.Count ? $"\n  · y {empty} tabla(s) sin filas" : "");
+        summary += $"\n\n  Total: {counts.Sum(c => c.n ?? 0)} filas en {counts.Count} tablas";
         var origin = db.FromEnv ? "tomada de las variables del servidor" : "la que crea «Crear API nueva»";
         var typed = Dialogs.Ask(_owner,
             $"Vas a COPIAR estos datos de tu base local al servidor «{sv.Name}», a la base «{db.Database}» ({origin}):\n\n{summary}\n\n" +
