@@ -197,7 +197,11 @@ public static class Detector
     // ------------------------------------------------------------------ Web
 
     /// <summary>One frontend found in a folder; <see cref="Build"/> makes its configuration (and adds the profile's tasks to the list it is given).</summary>
-    private sealed record WebCandidate(string Dir, string Label, int Source, Func<List<TaskConfig>, WebConfig> Build);
+    /// <summary>
+    /// <see cref="Key"/> tells it apart from the others in the same folder (an Angular workspace has several applications in one):
+    /// the application's name, or the folder when there is just one.
+    /// </summary>
+    private sealed record WebCandidate(string Dir, string Key, string Label, int Source, Func<List<TaskConfig>, WebConfig> Build);
 
     /// <summary>"admin", "administracion", "backoffice", "panel"... in the folder name.</summary>
     internal static bool LooksLikeAdmin(string folder) =>
@@ -224,20 +228,38 @@ public static class Detector
                      .Where(f => Regex.IsMatch(FileTree.Read(f), "\"@angular/core\"", Ci)))
         {
             var p = pkg;
-            found.Add(new(Path.GetDirectoryName(p)!, "Angular", 0, _ => AngularWeb(root, p)));
+            var dir = Path.GetDirectoryName(p)!;
+            var apps = AngularApps(dir);
+            if (apps.Count < 2)
+            {
+                found.Add(new(dir, dir, "Angular", 0, _ => AngularWeb(root, p)));
+                continue;
+            }
+            // One workspace, several applications (ng serve <name>): each is an interface with its own command.
+            foreach (var app in apps)
+            {
+                var a = app;
+                found.Add(new(dir, a.Name, "Angular", 0, _ =>
+                {
+                    var cfg = AngularWeb(root, p);
+                    cfg.Url = $"http://localhost:{a.Port ?? 4200}";
+                    cfg.Start = ServeCommand(PackageManager(root, dir), a.Name, a.Port);
+                    return cfg;
+                }));
+            }
         }
         foreach (var hit in ProfileDetector.FindAll(files, profiles, "web"))
         {
             if (found.Any(f => string.Equals(f.Dir, hit.Folder, StringComparison.OrdinalIgnoreCase))) continue;
             var h = hit;
-            found.Add(new(h.Folder, h.Profile.Title, 1, t => ProfileDetector.BuildWeb(root, h, t)));
+            found.Add(new(h.Folder, h.Folder, h.Profile.Title, 1, t => ProfileDetector.BuildWeb(root, h, t)));
         }
         // A frontend inside another one's folder is part of it, not a second site.
-        found = found.Where(a => !found.Any(b => a != b && Paths.IsSameOrSubfolder(b.Dir, a.Dir))).ToList();
+        found = found.Where(a => !found.Any(b => !string.Equals(a.Dir, b.Dir, StringComparison.OrdinalIgnoreCase) && Paths.IsSameOrSubfolder(b.Dir, a.Dir))).ToList();
         if (found.Count == 0) return null;
 
         var ordered = found
-            .OrderBy(c => LooksLikeAdmin(c.Dir) ? 1 : 0).ThenBy(c => c.Source).ThenBy(c => c.Dir.Length).ThenBy(c => c.Dir, StringComparer.Ordinal)
+            .OrderBy(c => LooksLikeAdmin(c.Key) ? 1 : 0).ThenBy(c => c.Source).ThenBy(c => c.Dir.Length).ThenBy(c => c.Dir, StringComparer.Ordinal).ThenBy(c => c.Key, StringComparer.Ordinal)
             .ToList();
 
         var main = ordered[0];
@@ -248,7 +270,7 @@ public static class Detector
         var used = new HashSet<int> { ProjectContext.PortFromUrl(web.Url) };
         if (apiPort > 0) used.Add(apiPort);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        web.Name = ordered.Skip(1).Any(c => LooksLikeAdmin(c.Dir)) && !LooksLikeAdmin(main.Dir) ? "Usuario" : Titled(main.Dir);
+        web.Name = ordered.Skip(1).Any(c => LooksLikeAdmin(c.Key)) && !LooksLikeAdmin(main.Key) ? "Usuario" : Titled(main.Key);
         names.Add(web.Name);
         web.Apps = new List<WebAppConfig>();
 
@@ -267,8 +289,8 @@ public static class Detector
             }
             used.Add(port);
 
-            var name = Titled(extra.Dir);
-            for (var n = 2; !names.Add(name); n++) name = $"{Titled(extra.Dir)} {n}";
+            var name = Titled(extra.Key);
+            for (var n = 2; !names.Add(name); n++) name = $"{Titled(extra.Key)} {n}";
             web.Apps.Add(new WebAppConfig { Name = name, Url = cfg.Url, Folder = cfg.Folder, Start = start, Install = cfg.Install });
             findings.Add($"Web ({extra.Label}) más:  {name}:  {cfg.Folder}  ->  {cfg.Url}");
         }
@@ -285,9 +307,9 @@ public static class Detector
         var added = new List<WebAppConfig>();
         if (detected is null) return added;
 
-        var known = new List<(string Folder, int Port)> { (Norm(web.Folder), ProjectContext.PortFromUrl(web.Url)) };
+        var known = new List<(string Folder, int Port, string Target)> { (Norm(web.Folder), ProjectContext.PortFromUrl(web.Url), ServeTarget(web.Start)) };
         foreach (var a in web.Apps ?? new List<WebAppConfig>())
-            known.Add((Norm(string.IsNullOrWhiteSpace(a.Folder) ? web.Folder : a.Folder), ProjectContext.PortFromUrl(a.Url)));
+            known.Add((Norm(string.IsNullOrWhiteSpace(a.Folder) ? web.Folder : a.Folder), ProjectContext.PortFromUrl(a.Url), ServeTarget(a.Start)));
         var used = known.Select(k => k.Port).Where(p => p > 0).ToHashSet();
         var apiPort = ProjectContext.PortFromUrl(apiUrl);
         if (apiPort > 0) used.Add(apiPort);
@@ -298,10 +320,17 @@ public static class Detector
             candidates.Add(new WebAppConfig { Name = detected.Name, Url = detected.Url, Folder = detected.Folder, Start = detected.Start, Install = detected.Install });
         candidates.AddRange(detected.Apps ?? new List<WebAppConfig>());
 
-        foreach (var c in candidates)
+        for (var i = 0; i < candidates.Count; i++)
         {
+            var c = candidates[i];
             var folder = Norm(string.IsNullOrWhiteSpace(c.Folder) ? detected.Folder : c.Folder);
-            if (known.Any(k => k.Folder == folder)) continue;   // this folder is already one of its interfaces
+            var target = ServeTarget(c.Start);
+            // The detected main interface is what the user's own main one already is (whatever command they set). The others are
+            // told apart by folder, and by name too when they are applications of one workspace ("ng serve <name>").
+            var covered = i == 0 || target.Length == 0
+                ? known.Any(k => k.Folder == folder)
+                : known.Any(k => k.Folder == folder && k.Target.Equals(target, StringComparison.OrdinalIgnoreCase));
+            if (covered) continue;
 
             var port = ProjectContext.PortFromUrl(c.Url);
             var start = c.Start ?? "";
@@ -315,7 +344,7 @@ public static class Detector
                 port = wanted;
             }
             used.Add(port);
-            known.Add((folder, port));
+            known.Add((folder, port, target));
 
             var name = string.IsNullOrWhiteSpace(c.Name) ? Titled(folder) : c.Name!;
             var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { string.IsNullOrWhiteSpace(web.Name) ? "Web" : web.Name! };
@@ -339,6 +368,50 @@ public static class Detector
         Regex.IsMatch(command, @"--port[= ]\d+")
             ? Regex.Replace(command, @"--port([= ])\d+", $"--port${{1}}{port}")
             : Services.ServiceManager.AppendArg(command, $"--port {port}");
+
+    /// <summary>An application of an Angular workspace and the port its <c>serve</c> options fix, if any.</summary>
+    internal sealed record AngularApp(string Name, int? Port);
+
+    /// <summary>
+    /// The applications of the workspace's <c>angular.json</c> that can be served (<c>ng serve &lt;name&gt;</c>), in file order.
+    /// A library has no serve target and does not count.
+    /// </summary>
+    internal static List<AngularApp> AngularApps(string dir)
+    {
+        var apps = new List<AngularApp>();
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(FileTree.Read(Path.Combine(dir, "angular.json")),
+                new System.Text.Json.JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = System.Text.Json.JsonCommentHandling.Skip });
+            if (!doc.RootElement.TryGetProperty("projects", out var projects) || projects.ValueKind != System.Text.Json.JsonValueKind.Object) return apps;
+            foreach (var project in projects.EnumerateObject())
+            {
+                var v = project.Value;
+                if (v.TryGetProperty("projectType", out var type) && type.GetString() == "library") continue;
+                if (!(v.TryGetProperty("architect", out var targets) || v.TryGetProperty("targets", out targets))
+                    || !targets.TryGetProperty("serve", out var serve)) continue;
+                int? port = null;
+                if (serve.TryGetProperty("options", out var options) && options.TryGetProperty("port", out var p) && p.TryGetInt32(out var n) && n > 0) port = n;
+                apps.Add(new AngularApp(project.Name, port));
+            }
+        }
+        catch (System.Text.Json.JsonException) { }
+        return apps;
+    }
+
+    /// <summary><c>ng serve &lt;name&gt;</c> through the package manager that runs the project's local binaries.</summary>
+    internal static string ServeCommand(string pm, string project, int? port)
+    {
+        var runner = pm switch { "pnpm" => "pnpm exec ng", "yarn" => "yarn ng", _ => "npx ng" };
+        return $"{runner} serve {project}" + (port is { } n ? $" --port {n}" : "");
+    }
+
+    /// <summary>The project name in an <c>ng serve &lt;name&gt;</c> command; empty when there is none.</summary>
+    internal static string ServeTarget(string? command)
+    {
+        var m = Regex.Match(command ?? "", @"\bng\s+serve\s+([^\s-][^\s]*)");
+        return m.Success ? m.Groups[1].Value : "";
+    }
 
     private static WebConfig AngularWeb(string root, string pkg)
     {
