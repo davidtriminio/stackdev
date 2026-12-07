@@ -28,7 +28,7 @@ It started as a PowerShell menu for a **.NET API + Angular web + Flutter app + P
 - **Diagnose and repair**: looks at the public address from the outside (service, ports, DNS, certificate, answer) and offers a one-click repair, such as recreating a missing web site.
 - **Edit the server's `.env`** with hidden secrets and automatic restore if the service stops starting.
 - **Apply SQL scripts** from a folder to the API's database, in name order and as its own database user (tables for a first run, no `psql` by hand).
-- **Copy data from your local database** (for example users and customers) and **grant the administrator role** by email, both with a confirmation first.
+- **Copy data from your local database** (users and customers, or nearly everything in one go: one click leaves out only the migration history, pending outbox messages and session tokens) and **grant the administrator role** by email, both with a confirmation first.
 - **Import my SQLite database and files** (also `stackdev db import-sqlite`): a consistent private copy of your local SQLite file (the original is never touched), the local addresses (`api.url`) rewritten to `https://<domain>` in the copy only with a per-table count first, the uploads folder sent over the same SSH connection without overwriting what is already there, a backup of the server's database, and a rollback of both if the service does not come back healthy. The temporary copy is always deleted.
 - **Change domain** of an API that already runs: checks DNS and ports, refuses a domain another site already answers, redoes the web site and certificate.
 
