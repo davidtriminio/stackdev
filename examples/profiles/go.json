@@ -1,6 +1,6 @@
 {
-  // An example of a personal profile. Copy it to %APPDATA%\stackdev\profiles\ and stackdev will recognise Go services.
-  // Profiles are data: no code is needed to teach stackdev a new language or framework.
+  // Go is built in. To override the defaults, copy this file to %APPDATA%\stackdev\profiles\ and edit it.
+  // For example, change "start" to "go run ./cmd/server" if that is where your main package lives.
   "profiles": [
     {
       "id": "go-service",
