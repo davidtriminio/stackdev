@@ -71,6 +71,17 @@
       }
     },
 
+    // ---------------------------------------------------------------- Go: API
+    {
+      "id": "go-service", "title": "Go", "role": "api",
+      "match": { "files": ["go.mod"] },
+      "url": "http://localhost:8080",
+      "commands": { "start": "go run .", "test": "go test ./...", "build": "go build ./..." },
+      "tasks": [
+        { "name": "Go: tidy modules", "command": "go mod tidy" }
+      ]
+    },
+
     // ---------------------------------------------------------------- Node: web
     {
       "id": "web-next", "title": "Next.js", "role": "web",

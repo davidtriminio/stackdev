@@ -4,6 +4,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+- Go APIs are detected from `go.mod` with `go run .`, `go test ./...`, `go build ./...` and a `go mod tidy` task.
+
 ## [0.4.1] - 2026-12-07
 
 ### Added

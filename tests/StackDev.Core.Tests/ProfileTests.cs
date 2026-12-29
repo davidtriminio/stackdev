@@ -109,6 +109,22 @@ public class ProfileTests
     }
 
     [Fact]
+    public void A_Go_api_uses_the_folder_with_go_mod_for_commands_and_tasks()
+    {
+        using var t = new TempFolder();
+        W(t, "backend/go.mod", "module example.com/shop\n");
+        W(t, "backend/main.go", "package main\nfunc main() {}\n");
+        var config = Detector.Detect(t.FilePath, BuiltIn(t)).Config;
+        Assert.NotNull(config.Api);
+        Assert.Equal("backend", config.Api.Folder);
+        Assert.Equal("http://localhost:8080", config.Api.Url);
+        Assert.Equal("go run .", config.Api.Start);
+        Assert.Equal("go test ./...", config.Api.Test);
+        Assert.Equal("go build ./...", config.Api.Build);
+        Assert.Contains(config.Tasks!, x => x.Folder == "backend" && x.Command == "go mod tidy");
+    }
+
+    [Fact]
     public void A_python_and_a_react_project_side_by_side_fill_both_slots()
     {
         using var t = new TempFolder();
